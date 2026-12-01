@@ -58,7 +58,10 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-11-25a"
+VERSION = "2026-12-01a"
+# 2026-12-01a: Tippfehler in der Lieferadresse: "Postfilliale 510" (real 1715357, Amazon) wurde nicht als Postfiliale
+#   erkannt -> blieb DPD. Alle Muster vertragen jetzt "Postfilliale"/"Postfilale" und "Packstaion"/"Packstaton";
+#   die Strasse wird fuer DHL korrekt "Postfiliale"/"Packstation" geschrieben.
 # 2026-11-25a: (1) Mehrere Wohnungsangaben hinter der Hausnummer ("Gersthofer Strasse 12 Stiege 1 Tuer 4", real 1715803
 #   AT) -> Hausnr 12, Zusatz "Stiege 1 Tuer 4" (vorher Strasse "... 12 Stiege", Nr "1"). (2) Hausnummer-Zeile mit
 #   Schraegstrich/Bindestrich ("Steinheimer Strasse" / "19/3", real 1715822) gilt als reine Hausnummer -> mit der
@@ -257,19 +260,19 @@ _PLZ_IN_ZEILE = re.compile(r"^(?P<vor>.*\S)\s+(?P<plz>\d{5})\s+(?P<ort>\S.*)$")
 # Packstation (auch "Pack Station"/"Paketstation"), Postfach, Postnummer, Postfiliale/Post-Filiale,
 # DHL-Filiale/-Paketshop/-Service Point (alle Schreibweisen). Treffer -> DPD wird zu DHL.
 _RE_NICHT_DPD = re.compile(
-    r"pack[\s-]?station|paketstation|postfach|postnummer|\bpost[\s-]?filiale\b"
-    r"|\bdhl[\s-]?(?:filiale|paket[\s-]?shop|service[\s-]?point)", re.I)
+    r"pack[\s-]?stat?i?on|paketstation|postfach|postnummer|\bpost[\s-]?fil+i?ale\b"
+    r"|\bdhl[\s-]?(?:fil+i?ale|paket[\s-]?shop|service[\s-]?point)", re.I)
 # Abholstellen, bei denen DPD NUR mit DPD-Paketshop geht, DHL-/Hermes-Shops aber nicht: bleibt DPD,
 # bekommt aber einen HINWEIS zur Pruefung (Matthias: "ein DPD Paketshop waere kein Problem, DHL
 # schon oder Hermes").
 # Zustellung NUR mit DHL-Postnummer (Postfach nicht - dort genuegt die Postfach-Nummer)
-_RE_POSTNR_PFLICHT = re.compile(r"pack[\s-]?station|paketstation|\bpost[\s-]?filiale\b|\bdhl[\s-]?filiale", re.I)
+_RE_POSTNR_PFLICHT = re.compile(r"pack[\s-]?stat?i?on|paketstation|\bpost[\s-]?fil+i?ale\b|\bdhl[\s-]?fil+i?ale", re.I)
 _RE_POSTNR_TEXT = re.compile(r"(?:post[\s-]?(?:nummer|num\.?|nr\.?|no\.?|n\.?(?=\s*[:.#]?\s*\d))|\bpnr\.?)\s*[:.#]?\s*(\d{6,10})\b", re.I)
 _RE_STATION_MIT_PNR = re.compile(
-    r"^\s*(pack[\s-]?station|paketstation|post[\s-]?filiale|dhl[\s-]?filiale)\s*(\d{1,4})\s*[,/;:\s]\s*(\d{6,10})\s*$", re.I)
+    r"^\s*(pack[\s-]?stat?i?on|paketstation|post[\s-]?fil+i?ale|dhl[\s-]?fil+i?ale)\s*(\d{1,4})\s*[,/;:\s]\s*(\d{6,10})\s*$", re.I)
 
 
-_RE_STATION_NR = re.compile(r"(pack[\s-]?station|paketstation|post[\s-]?filiale|dhl[\s-]?filiale)\s*(?:nr\.?\s*)?(\d{1,4})(?!\d)",
+_RE_STATION_NR = re.compile(r"(pack[\s-]?stat?i?on|paketstation|post[\s-]?fil+i?ale|dhl[\s-]?fil+i?ale)\s*(?:nr\.?\s*)?(\d{1,4})(?!\d)",
                             re.I)
 
 
@@ -347,7 +350,7 @@ def _postnummer_einordnen(out, strasse_roh):
         out["zusatz"] = [pnr]
         if re.search(r"pack|paket", out["strasse"], re.I):
             out["strasse"] = "Packstation"
-        elif re.search(r"filiale", out["strasse"], re.I):
+        elif re.search(r"fil+i?ale", out["strasse"], re.I):
             out["strasse"] = "Postfiliale"
         weg = [w for w in weg if re.sub(r"(?:post[\s-]?(?:nummer|num\.?|nr\.?|no\.?|n\.?(?=\s*[:.#]?\s*\d))|pnr\.?)\s*[:.#]?", "", w, flags=re.I).strip(" ,;:/-")]
         if weg:
@@ -1047,8 +1050,8 @@ def bewerte_rechnung(r):
     # Briefe/Grossbriefe gehen nicht an Packstation/Postfiliale/DHL-Filiale (ein reines Postfach
     # ist fuer Briefe dagegen in Ordnung) - dieselben Schreibweisen wie _RE_NICHT_DPD, ohne Postfach.
     dhl_zustellung = bool(re.search(
-        r"pack[\s-]?station|paketstation|\bpost[\s-]?filiale\b|postnummer|postnr"
-        r"|\bdhl[\s-]?(?:filiale|paket[\s-]?shop|service[\s-]?point)",
+        r"pack[\s-]?stat?i?on|paketstation|\bpost[\s-]?fil+i?ale\b|postnummer|postnr"
+        r"|\bdhl[\s-]?(?:fil+i?ale|paket[\s-]?shop|service[\s-]?point)",
         " ".join([adr["strasse"]] + list(adr["zusatz"])), re.I))
     carrier, grund, f2, h2 = bestimme_carrier(kenn, gewicht, adr["land"], adr["packstation"],
                                               dhl_zustellung, adr["plz"], adr["abholstelle"])
@@ -1541,6 +1544,16 @@ def selftest():
           ("Max Muster", ["12345678"], "Packstation", "201", False))
     check("Postnummer nicht als erste Zusatzzeile -> nach vorne (Name 2)",
           _ps(["Max Muster", "Firma X GmbH", "12345678", "Packstation 201", "40589 Düsseldorf"])[1], ["12345678"])
+    check("Tippfehler 'Postfilliale 510' (real 1715357) -> als Postfiliale erkannt (nie DPD), Fehler ohne Postnummer",
+          (lambda a_: (a_["packstation"], a_["hausnr"], any("ohne Postnummer" in f for f in a_["fehler"])))(
+              analysiere_adresse(["Max Muster", "Postfilliale 510", "29320 Hermannsburg"])),
+          (True, "510", True))
+    check("Tippfehler 'Postfilliale' mit Postnummer -> sauber 'Postfiliale'",
+          _ps(["Max Muster", "12345678", "Postfilliale 510", "29320 Hermannsburg"])[:4],
+          ("Max Muster", ["12345678"], "Postfiliale", "510"))
+    check("Tippfehler 'Packstaion 12' mit Postnummer -> 'Packstation'",
+          _ps(["Max Muster", "12345678", "Packstaion 12", "29320 Hermannsburg"])[:4],
+          ("Max Muster", ["12345678"], "Packstation", "12"))
     check("Postfiliale ohne Postnummer -> Fehler", _ps(["Max Muster", "Postfiliale 511", "40589 Düsseldorf"])[4], True)
     check("Postfach braucht keine Postnummer", _ps(["Max Muster", "Postfach 1234", "40589 Düsseldorf"])[4], False)
     check("Postnummer + Packstation in der Zusatzzeile, Stations-Strasse (real 1707054) -> umgestellt",

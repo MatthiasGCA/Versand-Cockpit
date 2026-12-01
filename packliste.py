@@ -70,8 +70,11 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-11-24b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-01a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
+# 2026-12-01a: Sammeldruck-Gruppe ueber zwei Seiten (sehr viele Bestellungen): auf der Folgeseite wurden
+#   Barcode + Scan-Hinweis wiederholt (repeatRows=4) -> Verwirrung beim Packen. Jetzt wiederholt die
+#   Folgeseite nur Titel + Spaltenkopf (repeatRows=(0, 3)), der Sammel-Barcode steht genau einmal.
 # 2026-11-24a: Packuebersicht je Auftrag ohne dunklen Tabellenkopf (Artikelnr/Bezeichnung/Menge/Lagerort - Matthias)
 #   und mit sichtbarem Abstand zwischen den Auftragsrahmen: spaceBefore sitzt jetzt am Rahmen selbst (an KeepTogether
 #   gesetzt wurde er von reportlab ignoriert -> Rahmen klebten aneinander).
@@ -2083,7 +2086,9 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             data.append([Paragraph(r["rnr"], st_cell), Paragraph(r["name"], st_cell),
                          Paragraph(r["plz"], st_cell), CheckBox()])
         last = len(data) - 1
-        t = Table(data, colWidths=[c_rnr, c_emp, c_plz, c_chk], repeatRows=kopf_rows)
+        # Geht die Gruppe ueber einen Seitenumbruch, wiederholt die Folgeseite nur Titel (Zeile 0) und
+        # Spaltenkopf (Zeile 3) - NICHT Barcode/Hinweis, sonst steht der Sammel-Barcode doppelt (2026-12-01a).
+        t = Table(data, colWidths=[c_rnr, c_emp, c_plz, c_chk], repeatRows=(0, 3))
         t.setStyle(TableStyle([
             ("BOX", (0, 0), (-1, -1), 1.1, colors.HexColor("#444444"), None, (3, 2)),
             ("SPAN", (0, 0), (-1, 0)),                 # Titel

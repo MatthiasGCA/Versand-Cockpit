@@ -58,7 +58,10 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-12-02b"
+VERSION = "2026-12-02c"
+# 2026-12-02c: Grossbrief (Pox1 bzw. Gewicht 50-600 g) darf direkt an eine PACKSTATION adressiert werden (Matthias:
+#   Gross-/Maxibriefe und Warensendungen gehen an Packstationen) -> bleibt Post Grossbrief statt DHL (vorher DHL,
+#   real 1707360). Normaler Brief an Packstation und Grossbrief an Postfiliale/DHL-Filiale/-Paketshop -> weiter DHL.
 # 2026-12-02b: Post/Pack-Hinweis nur noch bei DPD und Post BRIEF - nicht beim Grossbrief (Matthias: ein Grossbrief
 #   kann an eine Packstation zugestellt werden).
 # 2026-12-02a: Sicherheitsnetz gegen unerkannte Packstation/Postfiliale (Matthias): bleibt eine Sendung DPD oder
@@ -764,7 +767,7 @@ def klasse_nach_gewicht(gewicht):
 
 
 def bestimme_carrier(kennungen, gewicht, land, packstation=False, dhl_zustellung=False, plz=None,
-                     abholstelle=None):
+                     abholstelle=None, nur_packstation=False):
     """(carrier|None, grund, fehler, hinweise). carrier ist einer aus KLASSEN.
     plz (optional): Zielort-PLZ - eine DPD-Sendung auf eine zuschlagspflichtige Insel geht per DHL."""
     kenn = sorted({k.lower() for k in (kennungen or []) if k and k.lower() in KENNUNG_KLASSE})
@@ -795,11 +798,12 @@ def bestimme_carrier(kennungen, gewicht, land, packstation=False, dhl_zustellung
         # (Rechnung 1705540, Wapo -> waere DPD, Packstation -> auf DHL um).
         klasse = DHL
         grund += ", Packstation/Postfach/Postfiliale - DPD nicht möglich → DHL"
-    if klasse in (BRIEF, GROSSBRIEF) and dhl_zustellung:
-        # Briefe/Grossbriefe koennen NICHT an eine Packstation/Postfiliale (Postnummer)
-        # zugestellt werden - nur DHL-Paket/Kleinpaket (real 1707360: Pox1, 0,25 kg,
-        # "Packstation 133" -> Matthias hat von Hand DHL genommen). Ein reines
-        # Postfach bleibt davon unberuehrt (Post liefert Briefe ins Postfach).
+    if dhl_zustellung and (klasse == BRIEF or (klasse == GROSSBRIEF and not nur_packstation)):
+        # Ein normaler Brief kann NICHT an eine Packstation/Postfiliale (Postnummer) zugestellt
+        # werden - nur DHL-Paket/Kleinpaket. Ein Grossbrief dagegen darf direkt an eine
+        # PACKSTATION adressiert werden (Matthias 2026-12-02: Gross-/Maxibrief und Warensendung) -
+        # nur_packstation=True -> bleibt Grossbrief; Postfiliale/DHL-Filiale/-Paketshop weiter DHL.
+        # Ein reines Postfach bleibt davon unberuehrt (Post liefert Briefe ins Postfach).
         klasse = DHL
         grund += ", Packstation/Postfiliale - Brief nicht möglich → DHL"
     if klasse == DPD and land == "DE" and plz and ist_dpd_insel(plz):
@@ -1059,8 +1063,12 @@ def bewerte_rechnung(r):
         r"pack[\s-]?stat?i?on|paketstation|\bpost[\s-]?fil+i?ale\b|postnummer|postnr"
         r"|\bdhl[\s-]?(?:fil+i?ale|paket[\s-]?shop|service[\s-]?point)",
         " ".join([adr["strasse"]] + list(adr["zusatz"])), re.I))
+    # Nur Packstation (keine Postfiliale/DHL-Filiale/-Paketshop/-Service-Point): Grossbrief zulaessig (02c).
+    _ziel_txt = " ".join([adr["strasse"]] + list(adr["zusatz"]))
+    nur_packstation = bool(re.search(r"pack[\s-]?stat?i?on|paketstation", _ziel_txt, re.I)) and not re.search(
+        r"\bpost[\s-]?fil+i?ale\b|\bdhl[\s-]?(?:fil+i?ale|paket[\s-]?shop|service[\s-]?point)", _ziel_txt, re.I)
     carrier, grund, f2, h2 = bestimme_carrier(kenn, gewicht, adr["land"], adr["packstation"],
-                                              dhl_zustellung, adr["plz"], adr["abholstelle"])
+                                              dhl_zustellung, adr["plz"], adr["abholstelle"], nur_packstation)
     # Insel: war es OHNE Inselregel DPD? (dann bis 1 kg DHL-Kleinpaket, siehe unten)
     insel_war_dpd = (carrier == DHL and adr["land"] == "DE" and ist_dpd_insel(adr["plz"])
                      and bestimme_carrier(kenn, gewicht, adr["land"], adr["packstation"],
@@ -1300,7 +1308,25 @@ def selftest():
                                "DE-67065 Ludwigshafen am Rhein"],
             "positionen": [{"kennungen": ["pox1"], "lagerorte": ["F5"]}]}
     b_ps = bewerte_rechnung(r_ps)
-    check("Rechnung Pox1 an Packstation -> DHL", b_ps["carrier"], DHL)
+    check("Rechnung 1707360 Pox1 an Packstation -> seit 02c Post Grossbrief (direkt an Packstation)",
+          b_ps["carrier"], GROSSBRIEF)
+    check("bestimme_carrier: Grossbrief + nur Packstation -> bleibt Grossbrief",
+          bestimme_carrier(["pox1"], 0.2532, "DE", True, True, nur_packstation=True)[0], GROSSBRIEF)
+    check("bestimme_carrier: Brief + nur Packstation -> DHL",
+          bestimme_carrier(["brx1"], 0.03, "DE", True, True, nur_packstation=True)[0], DHL)
+
+    def _gb(kenn_, g_, zeilen_):
+        return bewerte_rechnung({"rnr": "1799992", "datei": "x.pdf", "sendungsgewicht": g_, "adresse_zeilen": zeilen_,
+                                 "positionen": [{"kennungen": [kenn_], "lagerorte": []}]})
+    check("Grossbrief an Postfiliale mit Postnummer -> DHL",
+          _gb("pox1", 0.25, ["Max Muster", "12345678", "Postfiliale 510", "29320 Hermannsburg"])["carrier"], DHL)
+    check("Brief (brx1 0,03) an Packstation mit Postnummer -> DHL",
+          _gb("brx1", 0.03, ["Max Muster", "12345678", "Packstation 105", "68307 Mannheim"])["carrier"], DHL)
+    b_gbo = _gb("pox1", 0.25, ["Max Muster", "Packstation 105", "68307 Mannheim"])
+    check("Grossbrief an Packstation OHNE Postnummer -> Grossbrief, aber Fehler (blockiert)",
+          (b_gbo["carrier"], any("ohne Postnummer" in f for f in b_gbo["fehler"])), (GROSSBRIEF, True))
+    check("Brx1 0,3 kg (Gewicht -> Grossbrief) an Packstation -> Grossbrief",
+          _gb("brx1", 0.3, ["Max Muster", "12345678", "Packstation 105", "68307 Mannheim"])["carrier"], GROSSBRIEF)
 
     def _ab(kenn_, g_, zeilen_):
         return bewerte_rechnung({"rnr": "1799990", "datei": "x.pdf", "sendungsgewicht": g_,
@@ -1680,7 +1706,10 @@ def selftest():
     check("Packstation Wapo 0,4 kg 60 EUR -> kein Auto-Kleinpaket, Umstell-Hinweis bleibt (Versicherung)",
           (b_w["carrier"], b_w["kleinpaket"], KLEINPAKET_HINWEIS in b_w["hinweise"]), (DHL, False, True))
     b_b = _ps("pox1", 0.25, 8.0)
-    check("Packstation Pox1 (Grossbrief) 0,25 kg -> DHL Kleinpaket", (b_b["carrier"], b_b["kleinpaket"]), (DHL, True))
+    check("Packstation Pox1 (Grossbrief) 0,25 kg -> seit 02c Post Grossbrief", (b_b["carrier"], b_b["kleinpaket"]),
+          (GROSSBRIEF, False))
+    b_bf = _ps("pox1", 0.25, 8.0, ["A B", "12345678", "Postfiliale 511", "DE-26188 Edewecht"])
+    check("Postfiliale Pox1 (Grossbrief) 0,25 kg -> DHL Kleinpaket", (b_bf["carrier"], b_bf["kleinpaket"]), (DHL, True))
     b_f = _ps("wapo", 0.3, 9.0, ["A B", "Postfiliale 511", "DE-26188 Edewecht"])
     check("Postfiliale Wapo 0,3 kg -> DHL Kleinpaket", (b_f["carrier"], b_f["kleinpaket"]), (DHL, True))
     b_n = _ps("wapo", 0.4, 12.0, ["A B", "Hauptstr. 5", "DE-68307 Mannheim"])

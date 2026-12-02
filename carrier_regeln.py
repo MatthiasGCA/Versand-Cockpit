@@ -58,7 +58,9 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-12-02a"
+VERSION = "2026-12-02b"
+# 2026-12-02b: Post/Pack-Hinweis nur noch bei DPD und Post BRIEF - nicht beim Grossbrief (Matthias: ein Grossbrief
+#   kann an eine Packstation zugestellt werden).
 # 2026-12-02a: Sicherheitsnetz gegen unerkannte Packstation/Postfiliale (Matthias): bleibt eine Sendung DPD oder
 #   Post Brief/Grossbrief, steht aber "Post" oder "Pack" in der Strasse UND irgendwo im Adressfeld eine mind.
 #   6-stellige Nummer (= vermutlich Postnummer), gibt es einen HINWEIS zur Pruefung. Archiv (1715 Adressen):
@@ -1115,7 +1117,7 @@ def bewerte_rechnung(r):
         wert_txt = ("%.2f" % wert_kp).replace(".", ",") if wert_kp is not None else "?"
         grund += (", DHL Warenpost International = Kleinpaket Ausland (%s kg, Warenwert %s EUR)"
                   % (("%.3f" % gewicht).replace(".", ","), wert_txt))
-    if carrier in (DPD, BRIEF, GROSSBRIEF) and re.search(r"post|pack", adr["strasse"] or "", re.I):
+    if carrier in (DPD, BRIEF) and re.search(r"post|pack", adr["strasse"] or "", re.I):   # Grossbrief nicht (02b)
         nummern = [m for z in (r.get("adresse_zeilen") or []) for m in re.findall(r"\d{6,}", z or "")]
         if nummern:
             # Sicherheitsnetz (2026-12-02a): Schreibweise der Station nicht erkannt ("Packsation 105",
@@ -1313,9 +1315,12 @@ def selftest():
     b_pp = _ab("wapo", 0.5, ["Max Muster", "12345678", "Packsation 105", "12345 Ort"])
     check("Tippfehler 'Packsation' + Postnummer bei DPD -> Hinweis Post/Pack, warn",
           (b_pp["carrier"], any("Post/Pack" in h for h in b_pp["hinweise"]), b_pp["status"]), (DPD, True, "warn"))
-    b_pb = _ab("pox1", 0.2, ["Max Muster", "87654321", "Postfilail 510", "12345 Ort"])
+    b_pb = _ab("brx1", 0.03, ["Max Muster", "87654321", "Postfilail 510", "12345 Ort"])
     check("Brief an 'Postfilail' mit Postnummer -> Hinweis Post/Pack",
-          any("Post/Pack" in h and "Post " in h for h in b_pb["hinweise"]), True)
+          (b_pb["carrier"], any("Post/Pack" in h and "Post Brief" in h for h in b_pb["hinweise"])), (BRIEF, True))
+    b_pg = _ab("pox1", 0.2, ["Max Muster", "87654321", "Postfilail 510", "12345 Ort"])
+    check("Grossbrief an 'Postfilail' mit Postnummer -> KEIN Post/Pack-Hinweis (02b)",
+          (b_pg["carrier"], any("Post/Pack" in h for h in b_pg["hinweise"])), (GROSSBRIEF, False))
     check("'Poststraße 5' ohne 6-stellige Nummer -> kein Post/Pack-Hinweis",
           any("Post/Pack" in h for h in _ab("wapo", 0.5, ["Max Muster", "Poststraße 5", "12345 Ort"])["hinweise"]), False)
     check("'Hauptstr. 5' mit 6-stelliger Nummer -> kein Post/Pack-Hinweis",

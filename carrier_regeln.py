@@ -58,7 +58,11 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-12-01a"
+VERSION = "2026-12-02a"
+# 2026-12-02a: Sicherheitsnetz gegen unerkannte Packstation/Postfiliale (Matthias): bleibt eine Sendung DPD oder
+#   Post Brief/Grossbrief, steht aber "Post" oder "Pack" in der Strasse UND irgendwo im Adressfeld eine mind.
+#   6-stellige Nummer (= vermutlich Postnummer), gibt es einen HINWEIS zur Pruefung. Archiv (1715 Adressen):
+#   alle 4 Treffer waren bereits als Packstation erkannt (DHL) -> kein neuer Hinweis im Altbestand.
 # 2026-12-01a: Tippfehler in der Lieferadresse: "Postfilliale 510" (real 1715357, Amazon) wurde nicht als Postfiliale
 #   erkannt -> blieb DPD. Alle Muster vertragen jetzt "Postfilliale"/"Postfilale" und "Packstaion"/"Packstaton";
 #   die Strasse wird fuer DHL korrekt "Postfiliale"/"Packstation" geschrieben.
@@ -1111,6 +1115,14 @@ def bewerte_rechnung(r):
         wert_txt = ("%.2f" % wert_kp).replace(".", ",") if wert_kp is not None else "?"
         grund += (", DHL Warenpost International = Kleinpaket Ausland (%s kg, Warenwert %s EUR)"
                   % (("%.3f" % gewicht).replace(".", ","), wert_txt))
+    if carrier in (DPD, BRIEF, GROSSBRIEF) and re.search(r"post|pack", adr["strasse"] or "", re.I):
+        nummern = [m for z in (r.get("adresse_zeilen") or []) for m in re.findall(r"\d{6,}", z or "")]
+        if nummern:
+            # Sicherheitsnetz (2026-12-02a): Schreibweise der Station nicht erkannt ("Packsation 105",
+            # "Pakstation" ...), Postnummer aber vorhanden -> DPD/Brief kaeme dort nicht an.
+            hinweise.append("Straße \"%s\" enthält Post/Pack und das Adressfeld eine %d-stellige Nummer (%s) - "
+                            "evtl. Packstation/Postfiliale mit Postnummer? Dann nicht per %s, sondern DHL - "
+                            "bitte prüfen" % (adr["strasse"], len(nummern[0]), nummern[0], carrier))
     n_versand = versand_doppelt(r)
     if n_versand:
         hinweise.append("Versandkosten %dx auf der Rechnung - Rechnung in Amicron überarbeiten "
@@ -1297,6 +1309,21 @@ def selftest():
     check("Wapo + Paketshop in der Zusatzzeile: bleibt DPD, Hinweis, Status warn",
           (b_ps1["carrier"], any("Abholstelle" in h for h in b_ps1["hinweise"]), b_ps1["status"]),
           (DPD, True, "warn"))
+    # Sicherheitsnetz 2026-12-02a: Post/Pack in der Strasse + mind. 6-stellige Nummer -> Hinweis bei DPD/Brief
+    b_pp = _ab("wapo", 0.5, ["Max Muster", "12345678", "Packsation 105", "12345 Ort"])
+    check("Tippfehler 'Packsation' + Postnummer bei DPD -> Hinweis Post/Pack, warn",
+          (b_pp["carrier"], any("Post/Pack" in h for h in b_pp["hinweise"]), b_pp["status"]), (DPD, True, "warn"))
+    b_pb = _ab("pox1", 0.2, ["Max Muster", "87654321", "Postfilail 510", "12345 Ort"])
+    check("Brief an 'Postfilail' mit Postnummer -> Hinweis Post/Pack",
+          any("Post/Pack" in h and "Post " in h for h in b_pb["hinweise"]), True)
+    check("'Poststraße 5' ohne 6-stellige Nummer -> kein Post/Pack-Hinweis",
+          any("Post/Pack" in h for h in _ab("wapo", 0.5, ["Max Muster", "Poststraße 5", "12345 Ort"])["hinweise"]), False)
+    check("'Hauptstr. 5' mit 6-stelliger Nummer -> kein Post/Pack-Hinweis",
+          any("Post/Pack" in h for h in _ab("wapo", 0.5, ["Max Muster", "123456789", "Hauptstr. 5", "12345 Ort"])["hinweise"]),
+          False)
+    check("Erkannte Packstation (DHL) -> kein zusaetzlicher Post/Pack-Hinweis",
+          any("Post/Pack" in h for h in _ab("wapo", 0.5, ["Max Muster", "12345678", "Packstation 105", "12345 Ort"])["hinweise"]),
+          False)
     b_he = _ab("wapo", 0.5, ["A B", "Hermes PaketShop", "Hauptstr. 5", "12345 Ort"])
     check("Hermes PaketShop -> bleibt DPD mit Pruefhinweis",
           (b_he["carrier"], any("hermes" in h.lower() for h in b_he["hinweise"])), (DPD, True))

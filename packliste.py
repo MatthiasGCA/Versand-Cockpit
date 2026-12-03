@@ -70,8 +70,12 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-01a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-03a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
+# 2026-12-03a: Pickliste kompakter (Matthias): Kommissionierliste ohne Untertitel ("xx Artikel zu kommissionieren
+#   ..."), ohne dunklen Tabellenkopf, kleinere Schrift/Zeilen; ALLE Abhak-Kaestchen entfernt (Liste, Auftragsrahmen,
+#   Sammeldruck); Text "Eine Bestellung je Rahmen ..." entfernt; Abstand 24 pt auch vor Sammeldruck-Gruppen
+#   (spaceBefore am Table selbst - KeepTogether ignoriert seinen eigenen spaceBefore).
 # 2026-12-01a: Sammeldruck-Gruppe ueber zwei Seiten (sehr viele Bestellungen): auf der Folgeseite wurden
 #   Barcode + Scan-Hinweis wiederholt (repeatRows=4) -> Verwirrung beim Packen. Jetzt wiederholt die
 #   Folgeseite nur Titel + Spaltenkopf (repeatRows=(0, 3)), der Sammel-Barcode steht genau einmal.
@@ -1515,12 +1519,14 @@ class MengeFlow(Flowable):
     gesetzt, damit ein Mehrfach-Artikel wirklich sofort ins Auge faellt."""
     HERVOR_PLUS = 6   # so viele pt groesser als die normale Schrift bei Menge>1
 
-    def __init__(self, text, hervor=False, fs=9):
+    def __init__(self, text, hervor=False, fs=9, plus=None, rand=None):
         super().__init__()
         self.text = text or ""
         self.hervor = hervor
-        self.fs = (fs + self.HERVOR_PLUS) if hervor else fs
+        self.fs = (fs + (self.HERVOR_PLUS if plus is None else plus)) if hervor else fs
         self.fs0 = self.fs
+        self.fs_min = min(9, fs)
+        self.rand = rand                # Zusatzhoehe; None = Standard (12 hervorgehoben / 4 normal)
 
     def wrap(self, aw, ah):
         self.aw = aw
@@ -1533,10 +1539,13 @@ class MengeFlow(Flowable):
             # ~1 pt Strichstaerke - so weit verkleinern, bis das in `aw` passt,
             # aber nie unter die Normalschrift (9 pt).
             from reportlab.pdfbase.pdfmetrics import stringWidth
-            while (self.fs > 9 and
+            while (self.fs > self.fs_min and
                    9 + stringWidth(self.text, "Helvetica-Bold", self.fs) + 7 > aw):
                 self.fs -= 0.5
-        self.height = self.fs + (12 if self.hervor else 4)
+        if self.rand is not None:
+            self.height = self.fs + self.rand
+        else:
+            self.height = self.fs + (12 if self.hervor else 4)
         return aw, self.height
 
     def draw(self):
@@ -1834,6 +1843,9 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     styles = getSampleStyleSheet()
     st_titel = ParagraphStyle("titel", parent=styles["Title"], fontSize=16, spaceAfter=4)
     st_cell = ParagraphStyle("cell", parent=styles["Normal"], fontSize=9, leading=11)
+    # Kompakte Kommissionierliste (2026-12-03a): kleinere Schrift + Titel, spart Platz
+    st_titel_k = ParagraphStyle("titel_k", parent=styles["Title"], fontSize=12, leading=14, spaceAfter=2)
+    st_cell_k = ParagraphStyle("cell_k", parent=styles["Normal"], fontSize=7.5, leading=9)
     st_klein = ParagraphStyle("klein", parent=styles["Normal"], fontSize=8,
                               textColor=colors.grey)
     st_kopf = ParagraphStyle("kopf", parent=styles["Normal"], fontSize=10, leading=13)
@@ -1900,31 +1912,38 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             for lo in p["lagerorte"]:
                 eintrag["lager"].add(lo)
 
-    def liste_story(artikel, titel, untertitel):
-        """Eine (Kategorie-)Liste als Flowables: Kaestchen RECHTS, nach
-        Artikelnummer sortiert, Menge>1 rot/fett/eingekreist."""
-        story = [Paragraph(titel, st_titel)]
+    def liste_story(artikel, titel, untertitel=None):
+        """Eine (Kategorie-)Liste als Flowables, nach Artikelnummer sortiert, Menge>1 rot/fett/eingekreist.
+        Seit 2026-12-03a kompakt: kein Untertitel, kein Tabellenkopf, keine Abhak-Kaestchen, kleine Schrift."""
+        story = [Paragraph(titel, st_titel_k)]
         if untertitel:
             story.append(Paragraph(untertitel, st_klein))
-        story.append(Spacer(1, 6))
-        head = ["Lagerort", "Artikelnr", "Bezeichnung", "Menge", ""]
-        lw, aw, mw, cw = 66, 80, 100, 26   # mw 80 -> 100: lange Einheitenwoerter (2026-09-21c)
-        bw = SEITE - lw - aw - mw - cw
-        data = [head]
+        story.append(Spacer(1, 2))
+        lw, aw, mw = 60, 70, 90
+        bw = SEITE - lw - aw - mw
+        data = []
         for key in sorted(artikel, key=lambda k: _artikel_sortkey(artikel[k]["art"] or k)):
             a = artikel[key]
             lager = ", ".join(sorted(a["lager"])) if a["lager"] else "-"
             hv = a.get("immer_hv") or (a["menge"] or 0) > 1.0000001
             data.append([
-                Paragraph(lager, st_cell),
-                Paragraph(a["art"] or "-", st_cell),
-                Paragraph(a["bez"], st_cell),
-                MengeFlow(mengentext(a["menge"], a["einh"]), hv),
-                CheckBox(),
+                Paragraph(lager, st_cell_k),
+                Paragraph(a["art"] or "-", st_cell_k),
+                Paragraph(a["bez"], st_cell_k),
+                MengeFlow(mengentext(a["menge"], a["einh"]), hv, fs=7.5, plus=3, rand=(7 if hv else 2)),
             ])
-        t = Table(data, colWidths=[lw, aw, bw, mw, cw], repeatRows=1)
-        t.setStyle(_liste_style())
-        story.append(t)
+        if data:
+            t = Table(data, colWidths=[lw, aw, bw, mw])
+            t.setStyle(TableStyle([
+                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, colors.HexColor("#F2F4F5")]),
+                ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CFD8DC")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+                ("TOPPADDING", (0, 0), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+            ]))
+            story.append(t)
         return story
 
     def einzel_block(r):
@@ -1979,9 +1998,9 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
                 + ('%.2f' % r['summe']).replace('.', ',') + " €, Positionen geprüft",
                 st_info))
 
-        head2 = ["Artikelnr", "Bezeichnung", "Menge", "Lagerort", ""]
-        aw, mw, lw, cw = 74, 100, 92, 26   # mw 80 -> 100: lange Einheitenwoerter (2026-09-21c)
-        bw = inner - aw - mw - lw - cw
+        head2 = ["Artikelnr", "Bezeichnung", "Menge", "Lagerort"]
+        aw, mw, lw = 74, 100, 92   # mw 80 -> 100: lange Einheitenwoerter (2026-09-21c); ohne Kaestchen (12-03a)
+        bw = inner - aw - mw - lw
         data = [head2]
         for p in pos:
             lager = ", ".join(p["lagerorte"]) if p["lagerorte"] else "-"
@@ -1991,7 +2010,6 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
                 Paragraph(bez_disp, st_cell),
                 MengeFlow(menge_disp, hv),
                 Paragraph(lager, st_cell),
-                CheckBox(),
             ])
         def _pos_style():
             # wie _liste_style, aber OHNE Kopfzeile (Zeile 0 ist schon eine Position)
@@ -1999,7 +2017,6 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
                 ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, colors.HexColor("#F2F4F5")]),
                 ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#CFD8DC")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ALIGN", (-1, 0), (-1, -1), "CENTER"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 4),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                 ("TOPPADDING", (0, 0), (-1, -1), 3),
@@ -2018,7 +2035,7 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             else:
                 inh = [kopf] + warn_flow
             if rows:
-                t = Table(rows, colWidths=[aw, bw, mw, lw, cw])
+                t = Table(rows, colWidths=[aw, bw, mw, lw])
                 t.setStyle(_pos_style())
                 inh.append(Spacer(1, 4))
                 inh.append(t)
@@ -2072,23 +2089,22 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         hint = Paragraph(
             f"<para align='center'>Barcode <b>{g['code']}</b> scannen &rarr; "
             f"alle {n} Versandlabel auf einmal drucken</para>", st_klein)
-        c_rnr, c_plz, c_chk = 90, 60, 26
-        c_emp = SEITE - c_rnr - c_plz - c_chk
+        c_rnr, c_plz = 90, 60
+        c_emp = SEITE - c_rnr - c_plz
         # Reihenfolge im Rahmen: Titel -> Deckblatt (Barcode) -> Hinweis ->
         # dann erst die Auftragsliste. (Deckblatt VOR den Auftraegen.)
-        data = [[titel, "", "", ""],
-                [bc, "", "", ""],
-                [hint, "", "", ""],
+        data = [[titel, "", ""],
+                [bc, "", ""],
+                [hint, "", ""],
                 [Paragraph("<b>Rechnung</b>", st_cell), Paragraph("<b>Empfänger</b>", st_cell),
-                 Paragraph("<b>PLZ</b>", st_cell), ""]]
+                 Paragraph("<b>PLZ</b>", st_cell)]]
         kopf_rows = 4                 # Titel, Barcode, Hinweis, Tabellenkopf
         for r in gruppe_rechnungen:
             data.append([Paragraph(r["rnr"], st_cell), Paragraph(r["name"], st_cell),
-                         Paragraph(r["plz"], st_cell), CheckBox()])
-        last = len(data) - 1
+                         Paragraph(r["plz"], st_cell)])
         # Geht die Gruppe ueber einen Seitenumbruch, wiederholt die Folgeseite nur Titel (Zeile 0) und
         # Spaltenkopf (Zeile 3) - NICHT Barcode/Hinweis, sonst steht der Sammel-Barcode doppelt (2026-12-01a).
-        t = Table(data, colWidths=[c_rnr, c_emp, c_plz, c_chk], repeatRows=(0, 3))
+        t = Table(data, colWidths=[c_rnr, c_emp, c_plz], repeatRows=(0, 3))
         t.setStyle(TableStyle([
             ("BOX", (0, 0), (-1, -1), 1.1, colors.HexColor("#444444"), None, (3, 2)),
             ("SPAN", (0, 0), (-1, 0)),                 # Titel
@@ -2096,7 +2112,6 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             ("SPAN", (0, 2), (-1, 2)),                 # Hinweis
             ("ALIGN", (0, 1), (-1, 2), "CENTER"),      # Barcode + Hinweis zentriert
             ("LINEBELOW", (0, 3), (-1, 3), 0.5, colors.HexColor("#999999")),
-            ("ALIGN", (-1, kopf_rows), (-1, last), "CENTER"),   # Kaestchen-Spalte
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
@@ -2104,9 +2119,10 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ]))
         # Eine Sammeldruck-Gruppe nie ueber einen Seitenumbruch trennen.
-        kt = KeepTogether([t])
-        kt.spaceBefore = 10
-        return kt
+        # Abstand wie zwischen den Auftragsrahmen (24 pt) - am Table selbst, KeepTogether reicht nur den
+        # spaceBefore seines ersten Inhalts weiter (vorher kt.spaceBefore=10 -> wirkungslos, 2026-12-03a).
+        t.spaceBefore = 24
+        return KeepTogether([t])
 
     # ============================ PDF zusammenbauen =========================
     writer = PdfWriter()
@@ -2155,10 +2171,7 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         dann die Sammeldruck-Gruppen. Jeder Block dank KeepTogether ungebrochen.
         Ohne zugeordnete Bestellung -> kurzer Hinweis."""
         fl = [Spacer(1, 10),
-              Paragraph("Packübersicht je Rechnung", st_titel),
-              Paragraph("Eine Bestellung je Rahmen &middot; Versandkosten ausgeblendet "
-                        "&middot; Sammeldruck-Gruppen gestrichelt umrahmt", st_klein),
-              Spacer(1, 6)]
+              Paragraph("Packübersicht je Rechnung", st_titel)]
         if not einzel_k and not gruppen_k:
             fl.append(Paragraph(
                 "Keine Bestellung hat diesen Lagerort als Haupt-Lagerort &ndash; die "
@@ -2187,11 +2200,7 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         erste = False
         anz_best = len(einzel_k) + sum(len(gr) for _g, gr in gruppen_k)
         titel = "Kommissionierliste" if kombiniert else f"Kommissionierliste &ndash; {kat}"
-        story += liste_story(
-            artikel, titel,
-            f"{len(artikel)} Artikel zu kommissionieren &nbsp;&middot;&nbsp; "
-            f"{anz_best} Bestellung(en) zum Packen &nbsp;&middot;&nbsp; "
-            f"sortiert nach Artikelnummer")
+        story += liste_story(artikel, titel)
         story += packuebersicht_flowables(einzel_k, gruppen_k)
 
     if not story:

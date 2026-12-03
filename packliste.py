@@ -70,8 +70,10 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-03a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-03b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
+# 2026-12-03b: Sammeldruck-Block kompakter (Matthias): Titel 8,5 pt, Zeilen 7,5 pt mit 1 pt Innenabstand, Hinweis
+#   7 pt, Barcode 12 mm hoch (Strichbreite 0,5 mm unveraendert -> gleich gut scanbar).
 # 2026-12-03a: Pickliste kompakter (Matthias): Kommissionierliste ohne Untertitel ("xx Artikel zu kommissionieren
 #   ..."), ohne dunklen Tabellenkopf, kleinere Schrift/Zeilen; ALLE Abhak-Kaestchen entfernt (Liste, Auftragsrahmen,
 #   Sammeldruck); Text "Eine Bestellung je Rahmen ..." entfernt; Abstand 24 pt auch vor Sammeldruck-Gruppen
@@ -1846,6 +1848,8 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     # Kompakte Kommissionierliste (2026-12-03a): kleinere Schrift + Titel, spart Platz
     st_titel_k = ParagraphStyle("titel_k", parent=styles["Title"], fontSize=12, leading=14, spaceAfter=2)
     st_cell_k = ParagraphStyle("cell_k", parent=styles["Normal"], fontSize=7.5, leading=9)
+    st_sam_titel = ParagraphStyle("sam_titel", parent=styles["Normal"], fontSize=8.5, leading=10.5)
+    st_sam_hint = ParagraphStyle("sam_hint", parent=styles["Normal"], fontSize=7, leading=8.5, textColor=colors.grey)
     st_klein = ParagraphStyle("klein", parent=styles["Normal"], fontSize=8,
                               textColor=colors.grey)
     st_kopf = ParagraphStyle("kopf", parent=styles["Normal"], fontSize=10, leading=13)
@@ -2081,14 +2085,15 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         titel = Paragraph(
             f"<b>Sammeldruck {g['code']}</b> &middot; Artikel <b>{g['art']}</b> &ndash; "
             f"{g['bez']}{lager_txt} &middot; {n} Bestellungen à {g.get('menge_je_text') or '1 Stück'}",
-            st_kopf)
+            st_sam_titel)
         try:
-            bc = code128.Code128(g["code"], barHeight=18 * mm, barWidth=0.5 * mm)
+            # 12 mm hoch (vorher 18) - die Strichbreite bestimmt die Scanbarkeit, die bleibt (2026-12-03b)
+            bc = code128.Code128(g["code"], barHeight=12 * mm, barWidth=0.5 * mm)
         except Exception:
             bc = Paragraph(g["code"], st_kopf)
         hint = Paragraph(
             f"<para align='center'>Barcode <b>{g['code']}</b> scannen &rarr; "
-            f"alle {n} Versandlabel auf einmal drucken</para>", st_klein)
+            f"alle {n} Versandlabel auf einmal drucken</para>", st_sam_hint)
         c_rnr, c_plz = 90, 60
         c_emp = SEITE - c_rnr - c_plz
         # Reihenfolge im Rahmen: Titel -> Deckblatt (Barcode) -> Hinweis ->
@@ -2096,12 +2101,12 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         data = [[titel, "", ""],
                 [bc, "", ""],
                 [hint, "", ""],
-                [Paragraph("<b>Rechnung</b>", st_cell), Paragraph("<b>Empfänger</b>", st_cell),
-                 Paragraph("<b>PLZ</b>", st_cell)]]
+                [Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k),
+                 Paragraph("<b>PLZ</b>", st_cell_k)]]
         kopf_rows = 4                 # Titel, Barcode, Hinweis, Tabellenkopf
         for r in gruppe_rechnungen:
-            data.append([Paragraph(r["rnr"], st_cell), Paragraph(r["name"], st_cell),
-                         Paragraph(r["plz"], st_cell)])
+            data.append([Paragraph(r["rnr"], st_cell_k), Paragraph(r["name"], st_cell_k),
+                         Paragraph(r["plz"], st_cell_k)])
         # Geht die Gruppe ueber einen Seitenumbruch, wiederholt die Folgeseite nur Titel (Zeile 0) und
         # Spaltenkopf (Zeile 3) - NICHT Barcode/Hinweis, sonst steht der Sammel-Barcode doppelt (2026-12-01a).
         t = Table(data, colWidths=[c_rnr, c_emp, c_plz], repeatRows=(0, 3))
@@ -2113,8 +2118,10 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             ("ALIGN", (0, 1), (-1, 2), "CENTER"),      # Barcode + Hinweis zentriert
             ("LINEBELOW", (0, 3), (-1, 3), 0.5, colors.HexColor("#999999")),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 2), (-1, -1), 1),       # Hinweis + Auftragszeilen eng (2026-12-03b)
+            ("BOTTOMPADDING", (0, 2), (-1, -1), 1),
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ]))

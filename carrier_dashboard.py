@@ -99,7 +99,9 @@ from tkinter import messagebox, simpledialog, ttk
 
 import carrier_regeln as regeln
 
-VERSION = "2026-11-23a"
+VERSION = "2026-12-03a"
+# 2026-12-03a: Titelzeile zeigt auch die Pickliste-Version (packliste.py) - packliste wird nur beim Start geladen, ein
+#   offenes Dashboard druckt nach dem Einspielen sonst unbemerkt mit der alten Version (real 03.12.: alter Listenkopf).
 # 2026-11-23a: Schritt 2 "Pickliste + CSV erstellen" verarbeitet IMMER alle Rechnungen ohne Fehler/offenen Hinweis -
 #   unabhaengig vom Kachel-Filter (der ist nur noch Anzeige; eigener DPD-Lauf wird nicht mehr gebraucht, Matthias)
 #   und ohne Rueckfrage. Zurueckgestellte (Fehler/Hinweis/unlesbar) bleiben in der Tabelle, Anzahl in der Statuszeile.
@@ -1396,7 +1398,9 @@ def _adress_dialog(root, a, rnr):
 
 def gui():
     root = tk.Tk()
-    root.title("Carrier-Dashboard  (Version %s / Regeln %s)" % (VERSION, regeln.VERSION))
+    import packliste
+    root.title("Carrier-Dashboard  (Version %s / Regeln %s / Pickliste %s)"
+               % (VERSION, regeln.VERSION, getattr(packliste, "VERSION", "?")))
     root.geometry("1100x720")
     root.configure(bg=BG)
     _dunkle_titelleiste(root)

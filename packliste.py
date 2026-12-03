@@ -70,8 +70,12 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-03c"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-03d"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
+# 2026-12-03d: Packuebersicht je Lagerort nach ARTIKELNUMMER sortiert statt nach Rechnungsnummer (Matthias: real
+#   1717368 Petroleum / 1717369 Trennscheibe TS-G125x1/100 / 1717371 Petroleum lagen auseinander). Schluessel = die
+#   sortierten Artikelnummern der Bestellung (natuerliche Sortierung wie die Kommissionierliste), dann Rechnungsnr.
+#   DPD-Bestellungen bleiben vorne (frueherer Abholtermin).
 # 2026-12-03c: Liste "Kleinteile" mit "Verpackungsraum" zusammengelegt (Matthias: die Kleinteile liegen im
 #   Verpackungsraum, eine zweite Liste ergibt keinen Sinn). Lagerort "Kleinteile" und Regal 21-30 -> Verpackungsraum.
 # 2026-12-03b: Sammeldruck-Block kompakter (Matthias): Titel 8,5 pt, Zeilen 7,5 pt mit 1 pt Innenabstand, Hinweis
@@ -2165,9 +2169,14 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     for r in einzel:
         einzel_nach_kat[kat_von(r)].append(r)
     # DPD-Bestellungen je Lagerort-Abschnitt nach vorne (frueherer Abholtermin
-    # als DHL) - stabile Sortierung, sonstige Reihenfolge bleibt unveraendert.
+    # als DHL), danach nach Artikelnummer wie die Kommissionierliste (2026-12-03d) - gleiche
+    # Artikel stehen so direkt untereinander; bei gleichen Artikeln nach Rechnungsnummer.
+    def _pack_sortkey(r):
+        arts = sorted(_artikel_sortkey(p["art"] or p["bez"]) for p in r["positionen"]
+                      if not ist_versand(p["art"], p["bez"]))
+        return (0 if ist_dpd(r) else 1, arts, r["rnr"])
     for k in einzel_nach_kat:
-        einzel_nach_kat[k].sort(key=lambda r: 0 if ist_dpd(r) else 1)
+        einzel_nach_kat[k].sort(key=_pack_sortkey)
 
     gruppen_nach_kat = {k: [] for k in kategorien}
     for g in gruppen:

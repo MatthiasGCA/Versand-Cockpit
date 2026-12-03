@@ -38,7 +38,7 @@ Protokoll und mit einem Hinweis in der Packuebersicht deutlich markiert.
 
 Kategorie-Zuordnung allein aus dem Lagerort-Feld der Packliste:
   Topseller, Eigenfertigung, Schlauchlager, Palettenlager, Poolchemie,
-  Kleinteile, Verpackungsraum, Rollwägen, Regallager, DPD / Warenpost, Allgemein
+  Verpackungsraum (inkl. Kleinteile), Rollwägen, Regallager, DPD / Warenpost, Allgemein
   (Regeln unten in classify()).
 """
 
@@ -70,8 +70,10 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-03b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-03c"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
+# 2026-12-03c: Liste "Kleinteile" mit "Verpackungsraum" zusammengelegt (Matthias: die Kleinteile liegen im
+#   Verpackungsraum, eine zweite Liste ergibt keinen Sinn). Lagerort "Kleinteile" und Regal 21-30 -> Verpackungsraum.
 # 2026-12-03b: Sammeldruck-Block kompakter (Matthias): Titel 8,5 pt, Zeilen 7,5 pt mit 1 pt Innenabstand, Hinweis
 #   7 pt, Barcode 12 mm hoch (Strichbreite 0,5 mm unveraendert -> gleich gut scanbar).
 # 2026-12-03a: Pickliste kompakter (Matthias): Kommissionierliste ohne Untertitel ("xx Artikel zu kommissionieren
@@ -481,7 +483,7 @@ VERSION = "2026-12-03b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe j
 # Reihenfolge der Kategorien in der Sammelliste (Laufweg im Lager).
 KATEGORIE_REIHENFOLGE = [
     "Topseller", "Eigenfertigung", "Schlauchlager", "Palettenlager",
-    "Poolchemie", "Kleinteile", "Verpackungsraum", "Rollwägen", "Regallager",
+    "Poolchemie", "Verpackungsraum", "Rollwägen", "Regallager",   # Kleinteile = Verpackungsraum (12-03c)
     "DPD / Warenpost", "Allgemein",
 ]
 
@@ -838,14 +840,14 @@ def classify(lagerorte, art):
         return "Palettenlager"
     if "poolchemie" in low:
         return "Poolchemie"
-    if "kleinteile" in low:                 # Lagerort woertlich "Kleinteile"
-        return "Kleinteile"
+    if "kleinteile" in low:                 # Lagerort woertlich "Kleinteile" - liegt im Verpackungsraum (12-03c)
+        return "Verpackungsraum"
     if "verpackungsraum" in low:             # Lagerort woertlich "Verpackungsraum"
         return "Verpackungsraum"
     mreg = re.search(r"regal\s*0*(\d+)", low)
     if mreg:
         nr = int(mreg.group(1))
-        return "Kleinteile" if 21 <= nr <= 30 else "Regallager"
+        return "Verpackungsraum" if 21 <= nr <= 30 else "Regallager"   # Regal 21-30 = Kleinteile (12-03c)
     if GRID_RE.search(text.upper()):
         # Regalraster Buchstabe+Zahl (A1 bis K8, z.B. "C2", "E5", "R8 E2") -
         # bis 2026-09-30 noch "Kleinteile" genannt; auf Kundenwunsch jetzt

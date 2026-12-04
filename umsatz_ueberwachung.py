@@ -25,7 +25,9 @@ Selbsttest:  py umsatz_ueberwachung.py
 import os
 from datetime import date, datetime, timedelta
 
-VERSION = "2026-12-04a"
+VERSION = "2026-12-04b"
+# 2026-12-04b: Gruppen mit Anzeigename "TILL Brennpaste = BP-TILL + BP-TILL-2 + ..." (Matthias: alle TILL-Angebote als
+#   eine Gruppe - der lange Nummernkette passt nicht in die Kopfzeile). Bezeichnung einer Gruppe = Anzahl Nummern.
 # 2026-12-04a: erste Fassung (Matthias: Konkurrent auf Amazon-Angebot, Einbruch lange unbemerkt).
 
 UEBERWACHUNG_DATEI = r"\\DESKTOP-N2H75H\Netzwerk\Paketscheine\umsatz_ueberwachung.txt"
@@ -36,6 +38,7 @@ MAX_DATENALTER = 4              # Tage: neueste CSV-Zeile aelter -> "Daten veral
 VORLAGE = """# Umsatz-Ueberwachung fuer das Carrier-Dashboard
 # Eine Artikelnummer je Zeile (Gross-/Kleinschreibung egal). Text nach # ist Kommentar.
 # Mehrere Artikelnummern mit + verbinden = werden zusammengezaehlt, z.B.  BP-GF-6 + BP-GF-12
+# Optional mit Anzeigename davor:  GermanFire klein = BP-GF-6 + BP-GF-12
 # Verglichen wird der Umsatz der letzten 7 Tage (bis gestern) mit den 7 Tagen davor,
 # alle Kanaele (Amazon, eBay, Onlineshop). Gemeldet wird ab diesem Rueckgang in Prozent:
 Schwelle=20
@@ -69,13 +72,16 @@ def lies_konfig(pfad=UEBERWACHUNG_DATEI):
             except ValueError:
                 pass
             continue
+        name = None
+        if "=" in z:
+            name, z = (t.strip() for t in z.split("=", 1))
         teile = [t.strip() for t in z.split("+") if t.strip()]
-        arts = [_norm(t) for t in teile]
+        arts = list(dict.fromkeys(_norm(t) for t in teile))     # doppelte Nummern nur einmal
         schluessel = tuple(sorted(arts))
         if not arts or schluessel in gesehen:
             continue
         gesehen.add(schluessel)
-        gruppen.append((" + ".join(teile), arts))
+        gruppen.append((name or " + ".join(teile), arts))
     return gruppen, schwelle
 
 
@@ -139,9 +145,10 @@ def pruefe(zeilen, gruppen, heute=None, schwelle=STANDARD_SCHWELLE):
             elif s_vor_von <= datum <= s_vor_bis:
                 s["vor"] += gp or 0.0
                 s["r_vor"].add(rnr)
-    for (anzeige, _), s in zip(gruppen, summen):
+    for (anzeige, arts), s in zip(gruppen, summen):
         rueck = (1 - s["akt"] / s["vor"]) * 100 if s["vor"] > 0 else None
-        e = {"anzeige": anzeige, "bez": s["bez"], "akt": round(s["akt"], 2), "vor": round(s["vor"], 2),
+        bez = s["bez"] if len(arts) == 1 else "%d Artikelnummern zusammen" % len(arts)
+        e = {"anzeige": anzeige, "bez": bez, "akt": round(s["akt"], 2), "vor": round(s["vor"], 2),
              "best_akt": len(s["r_akt"]), "best_vor": len(s["r_vor"]), "rueckgang": rueck}
         erg["ergebnisse"].append(e)
         if rueck is not None and rueck >= schwelle - 1e-9:
@@ -234,6 +241,7 @@ def selftest():
     check("Petro Summen/Bestellungen", (p["akt"], p["vor"], p["best_akt"], p["best_vor"]), (800.0, 2000.0, 1, 2))
     check("aktuellste Bezeichnung", p["bez"], "Petroleum neu")
     check("Gruppe Bestellungen einmal gezaehlt", e["ergebnisse"][4]["best_vor"], 1)
+    check("Gruppe Bezeichnung", e["ergebnisse"][4]["bez"], "2 Artikelnummern zusammen")
     check("ohne Umsatz -> rueckgang None", (e["ergebnisse"][3]["rueckgang"], e["ergebnisse"][5]["rueckgang"]),
           (None, None))
     check("Kurztext", kurztext(e).startswith("▼ Umsatzrückgang") and "Petro-cc-20l −60 %" in kurztext(e), True)
@@ -264,9 +272,10 @@ def selftest():
     check("Vorlage lesbar", lies_konfig(kp), ([("Petro-cc-20l", ["petro-cc-20l"])], 20.0))
     with open(kp, "w", encoding="utf-8-sig") as f:
         f.write("# Kommentar\nSchwelle = 25 %\n\nBP-GF-24   # bester Artikel\nbp-gf-6 + BP-GF-12\n"
-                "BP-GF-24\nSchwelle=abc\n")
+                "BP-GF-24\nSchwelle=abc\nTILL Brennpaste = BP-TILL + bp-till-2 + BP-TILL-2\n")
     check("Konfig mit Kommentar/Gruppe/Doppelt/BOM", lies_konfig(kp),
-          ([("BP-GF-24", ["bp-gf-24"]), ("bp-gf-6 + BP-GF-12", ["bp-gf-6", "bp-gf-12"])], 25.0))
+          ([("BP-GF-24", ["bp-gf-24"]), ("bp-gf-6 + BP-GF-12", ["bp-gf-6", "bp-gf-12"]),
+            ("TILL Brennpaste", ["bp-till", "bp-till-2"])], 25.0))
 
     # pruefe_datei mit echten Dateiformaten
     vk = os.path.join(tmp, "v.csv")

@@ -99,7 +99,11 @@ from tkinter import messagebox, simpledialog, ttk
 
 import carrier_regeln as regeln
 
-VERSION = "2026-12-04a"
+VERSION = "2026-12-04b"
+# 2026-12-04b: Umsatz-Ueberwachung (umsatz_ueberwachung.py): Kopfzeile meldet in Orange, wenn ein Artikel aus
+#   umsatz_ueberwachung.txt (Netzordner Paketscheine) in den letzten 7 Tagen >= 20 % weniger Umsatz hatte als in den
+#   7 Tagen davor (Matthias: Konkurrent auf Amazon-Angebot, Einbruch lange unbemerkt). Pruefung beim Start und alle
+#   30 Minuten im Hintergrund; Klick zeigt Details und kann den Hinweis fuer heute ausblenden.
 # 2026-12-04a: Detailfeld unten wird geleert, sobald keine Zeile mehr ausgewaehlt ist (Tabelle neu aufgebaut: nach
 #   "Hinweis quittieren", neuem Lauf, Filterwechsel). Vorher blieb der Text der alten Zeile stehen (Matthias: Hinweis
 #   "Keine Hausnummer" quittiert, im naechsten Lauf weg - unten standen aber noch dessen Daten).
@@ -437,6 +441,7 @@ REFRESH_MS = 5000
 # alle AUTO_MS pruefen, erst AUTO_RUHE_S nach der letzten neuen/geaenderten
 # Datei einlesen (Amicron-Export liefert ca. 1 PDF/Sekunde).
 AUTO_MS = 2000
+UMSATZ_MS = 30 * 60 * 1000       # Umsatz-Ueberwachung alle 30 Minuten neu pruefen (2026-12-04b)
 AUTO_RUHE_S = 5.0
 
 # Reihenfolge und Beschriftung der Zusammenfassung
@@ -1462,6 +1467,76 @@ def gui():
     zaehler = tk.Label(kopf, textvariable=pool_anz, font=("Segoe UI", 18, "bold"),
                        anchor="w", bg=BG, fg=FG)
     zaehler.pack(anchor="w", pady=(8, 0))
+
+    # --- Umsatz-Ueberwachung (2026-12-04b) ------------------------------------
+    try:
+        import umsatz_ueberwachung as uu
+    except Exception:                  # Modul fehlt (nicht eingespielt) -> Zeile bleibt leer
+        uu = None
+    umsatz_var = tk.StringVar(value="")
+    umsatz_lbl = tk.Label(kopf, textvariable=umsatz_var, font=("Segoe UI", 11, "bold"),
+                          anchor="w", bg=BG, fg=MUTED, cursor="hand2")
+    umsatz_lbl.pack(anchor="w", pady=(2, 0))
+    # erg = letztes Pruefergebnis; ausgeblendet = (datum, Artikel) - gilt nur, solange heute dieselben Artikel melden
+    umsatz = {"erg": None, "neu": None, "ausgeblendet": None}
+
+    def _umsatz_schluessel(e):
+        return (datetime.now().date(), tuple(sorted(w["anzeige"] for w in e["warnungen"])))
+
+    def zeige_umsatz():
+        e = umsatz["erg"]
+        if e is None:
+            umsatz_var.set("")
+            return
+        if e["warnungen"] and umsatz["ausgeblendet"] != _umsatz_schluessel(e):
+            umsatz_var.set(uu.kurztext(e))
+            umsatz_lbl.configure(fg=ORANGE)
+        elif e["warnungen"]:
+            umsatz_var.set("Umsatz-Überwachung: Rückgang für heute ausgeblendet (Klick für Details)")
+            umsatz_lbl.configure(fg=MUTED)
+        else:
+            umsatz_var.set(uu.kurztext(e))
+            umsatz_lbl.configure(fg=MUTED)
+
+    def umsatz_klick(_ev=None):
+        e = umsatz["erg"]
+        if e is None or not (e["ergebnisse"] or e["hinweis"]):
+            return
+        text = uu.detailtext(e)
+        if e["warnungen"] and umsatz["ausgeblendet"] != _umsatz_schluessel(e):
+            if messagebox.askyesno("Umsatz-Überwachung", text + "\n\nHinweis für heute ausblenden?",
+                                   icon="warning"):
+                umsatz["ausgeblendet"] = _umsatz_schluessel(e)
+        else:
+            messagebox.showinfo("Umsatz-Überwachung",
+                                text + "\n\nÜberwachte Artikel und Schwelle:\n" + uu.UEBERWACHUNG_DATEI)
+        zeige_umsatz()
+
+    umsatz_lbl.bind("<Button-1>", umsatz_klick)
+
+    def umsatz_pruefen():
+        """Liest Konfiguration + Verkaeufe im Hintergrund (Netzlaufwerk) - darf NIE stoeren."""
+        def arbeit():
+            try:
+                umsatz["neu"] = uu.pruefe_datei()
+            except Exception:
+                umsatz["neu"] = None
+
+        umsatz["neu"] = "laeuft"
+        threading.Thread(target=arbeit, daemon=True).start()
+        root.after(1000, umsatz_abholen)
+        root.after(UMSATZ_MS, umsatz_pruefen)
+
+    def umsatz_abholen(n=0):
+        if umsatz["neu"] == "laeuft":
+            if n < 300:                              # hoechstens 5 Minuten warten
+                root.after(1000, lambda: umsatz_abholen(n + 1))
+            return
+        umsatz["erg"] = umsatz["neu"]
+        zeige_umsatz()
+
+    if uu is not None:
+        root.after(3000, umsatz_pruefen)
 
     def aktualisiere_zaehler():
         if os.path.isdir(POOL_ORDNER):

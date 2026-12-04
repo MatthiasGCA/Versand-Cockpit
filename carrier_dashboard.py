@@ -99,7 +99,10 @@ from tkinter import messagebox, simpledialog, ttk
 
 import carrier_regeln as regeln
 
-VERSION = "2026-12-03a"
+VERSION = "2026-12-04a"
+# 2026-12-04a: Detailfeld unten wird geleert, sobald keine Zeile mehr ausgewaehlt ist (Tabelle neu aufgebaut: nach
+#   "Hinweis quittieren", neuem Lauf, Filterwechsel). Vorher blieb der Text der alten Zeile stehen (Matthias: Hinweis
+#   "Keine Hausnummer" quittiert, im naechsten Lauf weg - unten standen aber noch dessen Daten).
 # 2026-12-03a: Titelzeile zeigt auch die Pickliste-Version (packliste.py) - packliste wird nur beim Start geladen, ein
 #   offenes Dashboard druckt nach dem Einspielen sonst unbemerkt mit der alten Version (real 03.12.: alter Listenkopf).
 # 2026-11-23a: Schritt 2 "Pickliste + CSV erstellen" verarbeitet IMMER alle Rechnungen ohne Fehler/offenen Hinweis -
@@ -1673,12 +1676,18 @@ def gui():
                      selectbackground=ORANGE, selectforeground=BG)
     pan.add(detail, weight=1)
 
+    def leere_detail():
+        detail.configure(state="normal")
+        detail.delete("1.0", "end")
+        detail.configure(state="disabled")
+
     def zeige_detail(_evt=None):
         sel = tv.selection()
         if not sel:
             btn_quittieren.configure(state="disabled")
             btn_adresse.configure(state="disabled")
             btn_gewicht.configure(state="disabled")
+            leere_detail()                      # keine Auswahl -> kein veralteter Text (2026-12-04a)
             return
         idx = int(sel[0])
         b = ergebnisse[idx]
@@ -1895,6 +1904,9 @@ def gui():
         tv.delete(*tv.get_children())
         btn_quittieren.configure(state="disabled")     # Auswahl ist durch delete() weg
         btn_aufteilen.configure(state="disabled")
+        btn_adresse.configure(state="disabled")
+        btn_gewicht.configure(state="disabled")
+        leere_detail()                                 # Detailfeld gehoert zur alten Auswahl (2026-12-04a)
         schluessel = filter_state["schluessel"]
         angezeigt = 0
         for i, b in enumerate(ergebnisse):

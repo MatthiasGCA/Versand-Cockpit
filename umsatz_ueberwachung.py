@@ -25,13 +25,19 @@ Selbsttest:  py umsatz_ueberwachung.py
 import os
 from datetime import date, datetime, timedelta
 
-VERSION = "2026-12-04b"
+VERSION = "2026-12-04c"
+# 2026-12-04c: (1) eigene Schwelle je Zeile "GT-1037 ; 40" (Matthias: GT-1037 nur ~10 Bestellungen/Woche, 20 % waere
+#   an 18 von 60 Tagen gekommen, 40 % an 6). (2) "MinBestellungen=5": gemeldet wird nur, wenn die Vorwoche mindestens
+#   so viele Bestellungen hatte - sonst loest bei selten verkauften Angeboten (BP-TILL-24/-48: 1 Verkauf gegen 0)
+#   jeder Einzelverkauf eine "-100 %"-Meldung aus. lies_konfig liefert jetzt (gruppen, schwelle, min_best),
+#   gruppen = [(anzeige, arts, eigene_schwelle oder None)].
 # 2026-12-04b: Gruppen mit Anzeigename "TILL Brennpaste = BP-TILL + BP-TILL-2 + ..." (Matthias: alle TILL-Angebote als
 #   eine Gruppe - der lange Nummernkette passt nicht in die Kopfzeile). Bezeichnung einer Gruppe = Anzahl Nummern.
 # 2026-12-04a: erste Fassung (Matthias: Konkurrent auf Amazon-Angebot, Einbruch lange unbemerkt).
 
 UEBERWACHUNG_DATEI = r"\\DESKTOP-N2H75H\Netzwerk\Paketscheine\umsatz_ueberwachung.txt"
 STANDARD_SCHWELLE = 20.0        # Prozent Rueckgang gegenueber den 7 Tagen davor
+STANDARD_MIN_BEST = 5           # Meldung nur, wenn die Vorwoche mindestens so viele Bestellungen hatte
 TAGE = 7
 MAX_DATENALTER = 4              # Tage: neueste CSV-Zeile aelter -> "Daten veraltet", keine Meldung
 
@@ -42,6 +48,9 @@ VORLAGE = """# Umsatz-Ueberwachung fuer das Carrier-Dashboard
 # Verglichen wird der Umsatz der letzten 7 Tage (bis gestern) mit den 7 Tagen davor,
 # alle Kanaele (Amazon, eBay, Onlineshop). Gemeldet wird ab diesem Rueckgang in Prozent:
 Schwelle=20
+# Eigene Schwelle fuer einen Artikel mit Semikolon dahinter:  GT-1037 ; 40
+# Gemeldet wird nur, wenn die Vorwoche mindestens so viele Bestellungen hatte (selten verkaufte Angebote):
+MinBestellungen=5
 
 """
 
@@ -50,28 +59,46 @@ def _norm(art):
     return (art or "").strip().lower()
 
 
+def _prozent(t):
+    """'40', '40 %', '40,5' -> float zwischen 0 und 100 (exklusiv), sonst None."""
+    try:
+        w = float(t.replace("%", "").replace(",", ".").strip())
+    except ValueError:
+        return None
+    return w if 0 < w < 100 else None
+
+
 def lies_konfig(pfad=UEBERWACHUNG_DATEI):
-    """(gruppen, schwelle). gruppen = [(anzeige, [artikelnummern_klein])] in Dateireihenfolge.
-    Fehlt die Datei oder ist sie unlesbar: ([], STANDARD_SCHWELLE) - die Ueberwachung ist dann aus."""
-    gruppen, schwelle = [], STANDARD_SCHWELLE
+    """(gruppen, schwelle, min_best). gruppen = [(anzeige, [artikelnummern_klein], eigene_schwelle oder None)]
+    in Dateireihenfolge. Fehlt die Datei oder ist sie unlesbar: keine Gruppen - die Ueberwachung ist dann aus."""
+    gruppen, schwelle, min_best = [], STANDARD_SCHWELLE, STANDARD_MIN_BEST
     try:
         with open(pfad, encoding="utf-8-sig", errors="replace") as f:
             zeilen = f.read().splitlines()
     except OSError:
-        return gruppen, schwelle
+        return gruppen, schwelle, min_best
     gesehen = set()
     for z in zeilen:
         z = z.split("#", 1)[0].strip()
         if not z:
             continue
-        if z.lower().replace(" ", "").startswith("schwelle="):
+        kompakt = z.lower().replace(" ", "")
+        if kompakt.startswith("schwelle="):
+            w = _prozent(z.split("=", 1)[1])
+            if w is not None:
+                schwelle = w
+            continue
+        if kompakt.startswith("minbestellungen="):
             try:
-                w = float(z.split("=", 1)[1].replace("%", "").replace(",", ".").strip())
-                if 0 < w < 100:
-                    schwelle = w
+                min_best = max(0, int(z.split("=", 1)[1].strip()))
             except ValueError:
                 pass
             continue
+        eigene = None
+        if ";" in z:
+            z, rest = z.split(";", 1)
+            eigene = _prozent(rest)
+            z = z.strip()
         name = None
         if "=" in z:
             name, z = (t.strip() for t in z.split("=", 1))
@@ -81,8 +108,8 @@ def lies_konfig(pfad=UEBERWACHUNG_DATEI):
         if not arts or schluessel in gesehen:
             continue
         gesehen.add(schluessel)
-        gruppen.append((name or " + ".join(teile), arts))
-    return gruppen, schwelle
+        gruppen.append((name or " + ".join(teile), arts, eigene))
+    return gruppen, schwelle, min_best
 
 
 def lege_vorlage_an(pfad=UEBERWACHUNG_DATEI, artikel=()):
@@ -99,15 +126,19 @@ def _iso(d):
     return d.isoformat()
 
 
-def pruefe(zeilen, gruppen, heute=None, schwelle=STANDARD_SCHWELLE):
+def pruefe(zeilen, gruppen, heute=None, schwelle=STANDARD_SCHWELLE, min_best=0):
     """Vergleicht je Gruppe den Umsatz der letzten TAGE vollen Tage mit den TAGE Tagen davor.
     zeilen = carrier_statistik._lies_verkaeufe(...) (datum, rnr, art, bez, menge, einh, ep, gp).
-    Rueckgabe {"ergebnisse": [...], "warnungen": [...], "hinweis": text oder None, "schwelle", "zeitraum"}.
-    Ein Ergebnis: {"anzeige", "bez", "akt", "vor", "best_akt", "best_vor", "rueckgang" (Prozent oder None)}."""
+    gruppen = [(anzeige, arts)] oder [(anzeige, arts, eigene_schwelle oder None)].
+    Gemeldet wird ab der (eigenen) Schwelle und nur, wenn die Vorwoche >= min_best Bestellungen hatte.
+    Rueckgabe {"ergebnisse": [...], "warnungen": [...], "hinweis": text oder None, "schwelle", "min_best", "zeitraum"}.
+    Ein Ergebnis: {"anzeige", "bez", "akt", "vor", "best_akt", "best_vor", "rueckgang" (Prozent oder None),
+    "schwelle", "zu_wenig" (Vorwoche unter min_best)}."""
+    gruppen = [(g[0], g[1], g[2] if len(g) > 2 else None) for g in gruppen]
     heute = heute or date.today()
     akt_von, akt_bis = heute - timedelta(TAGE), heute - timedelta(1)
     vor_von, vor_bis = heute - timedelta(2 * TAGE), heute - timedelta(TAGE + 1)
-    erg = {"ergebnisse": [], "warnungen": [], "hinweis": None, "schwelle": schwelle,
+    erg = {"ergebnisse": [], "warnungen": [], "hinweis": None, "schwelle": schwelle, "min_best": min_best,
            "zeitraum": (akt_von, akt_bis, vor_von, vor_bis)}
     if not gruppen:
         return erg
@@ -125,7 +156,7 @@ def pruefe(zeilen, gruppen, heute=None, schwelle=STANDARD_SCHWELLE):
         return erg
 
     zu_gruppe = {}
-    for i, (_, arts) in enumerate(gruppen):
+    for i, (_, arts, _s) in enumerate(gruppen):
         for a in arts:
             zu_gruppe.setdefault(a, []).append(i)
     summen = [{"akt": 0.0, "vor": 0.0, "r_akt": set(), "r_vor": set(), "bez": "", "letzt": ""}
@@ -145,13 +176,15 @@ def pruefe(zeilen, gruppen, heute=None, schwelle=STANDARD_SCHWELLE):
             elif s_vor_von <= datum <= s_vor_bis:
                 s["vor"] += gp or 0.0
                 s["r_vor"].add(rnr)
-    for (anzeige, arts), s in zip(gruppen, summen):
+    for (anzeige, arts, eigene), s in zip(gruppen, summen):
         rueck = (1 - s["akt"] / s["vor"]) * 100 if s["vor"] > 0 else None
-        bez = s["bez"] if len(arts) == 1 else "%d Artikelnummern zusammen" % len(arts)
+        bez = (s["bez"] or "noch kein Verkauf") if len(arts) == 1 else "%d Artikelnummern zusammen" % len(arts)
+        sw = eigene if eigene is not None else schwelle
         e = {"anzeige": anzeige, "bez": bez, "akt": round(s["akt"], 2), "vor": round(s["vor"], 2),
-             "best_akt": len(s["r_akt"]), "best_vor": len(s["r_vor"]), "rueckgang": rueck}
+             "best_akt": len(s["r_akt"]), "best_vor": len(s["r_vor"]), "rueckgang": rueck, "schwelle": sw,
+             "zu_wenig": len(s["r_vor"]) < min_best}
         erg["ergebnisse"].append(e)
-        if rueck is not None and rueck >= schwelle - 1e-9:
+        if rueck is not None and rueck >= sw - 1e-9 and not e["zu_wenig"]:
             erg["warnungen"].append(e)
     erg["warnungen"].sort(key=lambda e: -e["rueckgang"])
     return erg
@@ -170,7 +203,10 @@ def kurztext(erg):
     if erg["hinweis"]:
         return "Umsatz-Überwachung: %s" % erg["hinweis"]
     if erg["ergebnisse"]:
-        return "Umsatz-Überwachung: %d Artikel, kein Rückgang ≥ %.0f %%" % (len(erg["ergebnisse"]), erg["schwelle"])
+        if all(e["schwelle"] == erg["schwelle"] for e in erg["ergebnisse"]):
+            return "Umsatz-Überwachung: %d Artikel, kein Rückgang ≥ %.0f %%" % (
+                len(erg["ergebnisse"]), erg["schwelle"])
+        return "Umsatz-Überwachung: %d Artikel, kein auffälliger Rückgang" % len(erg["ergebnisse"])
     return ""
 
 
@@ -179,7 +215,8 @@ def detailtext(erg):
     av, ab, vv, vb = erg["zeitraum"]
     z = ["Umsatz %s–%s gegenüber %s–%s (alle Kanäle, laut Rechnungen)" % (
         av.strftime("%d.%m."), ab.strftime("%d.%m."), vv.strftime("%d.%m."), vb.strftime("%d.%m.")),
-        "Meldung ab %.0f %% Rückgang." % erg["schwelle"], ""]
+        "Meldung ab %.0f %% Rückgang (wo nicht anders angegeben), nur wenn die Vorwoche mindestens %d "
+        "Bestellungen hatte." % (erg["schwelle"], erg.get("min_best", 0)), ""]
     if erg["hinweis"]:
         z += [erg["hinweis"], ""]
     for e in erg["warnungen"] + [e for e in erg["ergebnisse"] if e not in erg["warnungen"]]:
@@ -187,9 +224,15 @@ def detailtext(erg):
             veraend = "Vorwoche ohne Umsatz"
         else:
             veraend = "%+.0f %%" % (-e["rueckgang"])
+        zusatz = []
+        if e.get("schwelle", erg["schwelle"]) != erg["schwelle"]:
+            zusatz.append("Schwelle %.0f %%" % e["schwelle"])
+        if e.get("zu_wenig"):
+            zusatz.append("zu wenige Bestellungen für eine Meldung")
         z.append("%s%s  –  %s" % ("▼ " if e in erg["warnungen"] else "   ", e["anzeige"], e["bez"][:45]))
-        z.append("      %s (%d Best.)  statt  %s (%d Best.)   %s" % (
-            _eur(e["akt"]), e["best_akt"], _eur(e["vor"]), e["best_vor"], veraend))
+        z.append("      %s (%d Best.)  statt  %s (%d Best.)   %s%s" % (
+            _eur(e["akt"]), e["best_akt"], _eur(e["vor"]), e["best_vor"], veraend,
+            ("   [%s]" % ", ".join(zusatz)) if zusatz else ""))
     if erg["warnungen"]:
         z += ["", "Bitte das Angebot prüfen (z. B. Amazon: anderer Verkäufer in der Buy Box, Preis, Bestand)."]
     return "\n".join(z)
@@ -198,11 +241,11 @@ def detailtext(erg):
 def pruefe_datei(pfad_konfig=UEBERWACHUNG_DATEI, pfad_verkaeufe=None, heute=None):
     """Bequem fuer das Dashboard: Konfiguration + Verkaeufe lesen und pruefen."""
     import carrier_statistik
-    gruppen, schwelle = lies_konfig(pfad_konfig)
+    gruppen, schwelle, min_best = lies_konfig(pfad_konfig)
     if not gruppen:
-        return pruefe([], [], heute, schwelle)
+        return pruefe([], [], heute, schwelle, min_best)
     zeilen = carrier_statistik._lies_verkaeufe(pfad_verkaeufe or carrier_statistik.ARTIKEL_VERKAEUFE_DATEI)
-    return pruefe(zeilen, gruppen, heute, schwelle)
+    return pruefe(zeilen, gruppen, heute, schwelle, min_best)
 
 
 def selftest():
@@ -266,16 +309,18 @@ def selftest():
     # Konfigurationsdatei
     tmp = tempfile.mkdtemp()
     kp = os.path.join(tmp, "u.txt")
-    check("fehlende Datei", lies_konfig(kp), ([], STANDARD_SCHWELLE))
+    check("fehlende Datei", lies_konfig(kp), ([], STANDARD_SCHWELLE, STANDARD_MIN_BEST))
     check("Vorlage angelegt", lege_vorlage_an(kp, ["Petro-cc-20l"]), True)
     check("Vorlage nicht ueberschrieben", lege_vorlage_an(kp, ["X"]), False)
-    check("Vorlage lesbar", lies_konfig(kp), ([("Petro-cc-20l", ["petro-cc-20l"])], 20.0))
+    check("Vorlage lesbar", lies_konfig(kp), ([("Petro-cc-20l", ["petro-cc-20l"], None)], 20.0, 5))
     with open(kp, "w", encoding="utf-8-sig") as f:
         f.write("# Kommentar\nSchwelle = 25 %\n\nBP-GF-24   # bester Artikel\nbp-gf-6 + BP-GF-12\n"
-                "BP-GF-24\nSchwelle=abc\nTILL Brennpaste = BP-TILL + bp-till-2 + BP-TILL-2\n")
+                "BP-GF-24\nSchwelle=abc\nTILL Brennpaste = BP-TILL + bp-till-2 + BP-TILL-2\n"
+                "GT-1037 ; 40 %   # wenige Bestellungen\nGT-2 ; abc\nMinBestellungen = 1\n")
     check("Konfig mit Kommentar/Gruppe/Doppelt/BOM", lies_konfig(kp),
-          ([("BP-GF-24", ["bp-gf-24"]), ("bp-gf-6 + BP-GF-12", ["bp-gf-6", "bp-gf-12"]),
-            ("TILL Brennpaste", ["bp-till", "bp-till-2"])], 25.0))
+          ([("BP-GF-24", ["bp-gf-24"], None), ("bp-gf-6 + BP-GF-12", ["bp-gf-6", "bp-gf-12"], None),
+            ("TILL Brennpaste", ["bp-till", "bp-till-2"], None), ("GT-1037", ["gt-1037"], 40.0),
+            ("GT-2", ["gt-2"], None)], 25.0, 1))
 
     # pruefe_datei mit echten Dateiformaten
     vk = os.path.join(tmp, "v.csv")
@@ -286,6 +331,21 @@ def selftest():
                 "2026-12-02;3;BP-GF-24;GermanFire 24;1;Stck.;50,00;50,00\n")
     e4 = pruefe_datei(kp, vk, heute)
     check("pruefe_datei", [(x["anzeige"], round(x["rueckgang"])) for x in e4["warnungen"]], [("BP-GF-24", 50)])
+
+    # eigene Schwelle je Zeile + Mindestbestellungen
+    zz = basis + [z("2026-11-21", "70", "GT", 100.0), z("2026-11-22", "71", "GT", 100.0),
+                  z("2026-12-01", "72", "GT", 130.0),                                     # -35 %
+                  z("2026-11-21", "80", "S", 100.0), z("2026-12-01", "81", "S", 10.0)]   # -90 %, 1 Best.
+    e5 = pruefe(zz, [("GT", ["gt"], 40.0), ("GT20", ["gt"]), ("S", ["s"])], heute, 20, 2)
+    check("eigene Schwelle 40: -35 % keine Meldung, Standard 20 schon; S zu wenig",
+          [x["anzeige"] for x in e5["warnungen"]], ["GT20"])
+    check("zu_wenig-Markierung", [x["zu_wenig"] for x in e5["ergebnisse"]], [False, False, True])
+    d5 = detailtext(e5)
+    check("Detail nennt eigene Schwelle + zu wenig", ("[Schwelle 40 %]" in d5, "zu wenige Bestellungen" in d5),
+          (True, True))
+    check("ok-Text bei gemischten Schwellen", kurztext(pruefe(zz, [("GT", ["gt"], 40.0)], heute, 20, 2)),
+          "Umsatz-Überwachung: 1 Artikel, kein auffälliger Rückgang")
+    check("ohne min_best meldet S", [x["anzeige"] for x in pruefe(zz, [("S", ["s"])], heute, 20)["warnungen"]], ["S"])
 
     print("umsatz_ueberwachung selftest: %d Fehler" % len(fehler))
     for f_ in fehler:

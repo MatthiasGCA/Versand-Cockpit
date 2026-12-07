@@ -58,7 +58,11 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-12-02c"
+VERSION = "2026-12-07a"
+# 2026-12-07a: "(Post)Schliessfach N" / "Briefkasten N" hinter der Hausnummer ist ein Zusatz wie "Wohnung N"
+#   ("Birnbaumteich 1 Postschliessfach 8", Ferienpark, real 1718008): vorher Hausnr "8", Strasse "Birnbaumteich 1
+#   Postschliessfach" + Hinweis "Strasse enthaelt eine Ziffer". Jetzt Strasse "Birnbaumteich", Nr "1", Zusatz
+#   "Postschliessfach 8". Ein Postschliessfach ist KEIN Postfach der Deutschen Post (Carrier bleibt unberuehrt).
 # 2026-12-02c: Grossbrief (Pox1 bzw. Gewicht 50-600 g) darf direkt an eine PACKSTATION adressiert werden (Matthias:
 #   Gross-/Maxibriefe und Warensendungen gehen an Packstationen) -> bleibt Post Grossbrief statt DHL (vorher DHL,
 #   real 1707360). Normaler Brief an Packstation und Grossbrief an Postfiliale/DHL-Filiale/-Paketshop -> weiter DHL.
@@ -384,8 +388,8 @@ _STRASSE_HNR = re.compile(
 # /Top" zur Strasse).
 _HNR_MIT_WOHNUNG = re.compile(
     r"^(?P<str>.*?\S)\s+(?P<nr>" + _NR_EINHEIT + r"(?:\s*[-/]\s*" + _NR_EINHEIT + r")*)\s*[,/]?\s*"
-    r"(?P<rest>(?:top|tür|tuer|stiege|stg|stock|whg|wohnung|haus|apt|app)\b\.?\s*[\w/.-]+"
-    r"(?:[\s,/]+(?:top|tür|tuer|stiege|stg|stock|whg|wohnung|haus|apt|app)\b\.?\s*[\w/.-]+)*)\s*$",
+    r"(?P<rest>(?:top|tür|tuer|stiege|stg|stock|whg|wohnung|haus|apt|app|(?:post)?schlie(?:ß|ss)fach|briefkasten)\b\.?\s*[\w/.-]+"
+    r"(?:[\s,/]+(?:top|tür|tuer|stiege|stg|stock|whg|wohnung|haus|apt|app|(?:post)?schlie(?:ß|ss)fach|briefkasten)\b\.?\s*[\w/.-]+)*)\s*$",
     re.I)
 # Hausnummer MITTEN in der Zeile, dahinter reiner Text ohne (weitere) Ziffern
 # ("In Der Loh 1 Campingplatz", Rechnung 1706290; "Rotterdamer Str. 49 / Im
@@ -1436,6 +1440,13 @@ def selftest():
     a = analysiere_adresse(["A B", "Hauptstr. 5, Tür 12", "12345 Ort"])
     check("adr: 'Hauptstr. 5, Tür 12' -> Hausnr 5, Zusatz Tür 12",
           (a["strasse"], a["hausnr"], a["zusatz"]), ("Hauptstr.", "5", ["Tür 12"]))
+    a = analysiere_adresse(["Max Muster", "Ferienpark", "Birnbaumteich 1 Postschließfach 8", "DE 06493 Harzgerode"])
+    check("adr 1718008: Postschliessfach hinter Hausnummer -> Zusatz",
+          (a["strasse"], a["hausnr"], a["zusatz"], a["hinweise"], a["packstation"]),
+          ("Birnbaumteich", "1", ["Ferienpark", "Postschließfach 8"], [], False))
+    a = analysiere_adresse(["Max Muster", "Seeweg 4 Schliessfach 12", "12345 Ort"])
+    check("adr: Schliessfach (ss) hinter Hausnummer -> Zusatz", (a["strasse"], a["hausnr"], a["zusatz"]),
+          ("Seeweg", "4", ["Schliessfach 12"]))
     a = analysiere_adresse(["A B", "Hauptstr. 12 Haus", "12345 Ort"])
     check("adr: 'Hauptstr. 12 Haus' (kein Wohnungsmuster ohne Nummer) bleibt Hausnr 12",
           (a["strasse"], a["hausnr"]), ("Hauptstr.", "12"))

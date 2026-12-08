@@ -41,7 +41,11 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, formataddr
 
-VERSION = "2026-11-25a"
+VERSION = "2026-12-08a"
+# 2026-12-08a: Von Hand bearbeitete Dateien (rechnungsversand_config.json, nie_senden.txt, Mail-Vorlage) werden mit
+#   "utf-8-sig" gelesen - speichert der Editor die Konfiguration mit BOM, brach der geplante Lauf bisher mit einem
+#   JSON-Fehler ab (nie_senden.txt war dank Ziffern-Suche schon unempfindlich, jetzt zusaetzlich abgesichert).
+#   Anlass: Matthias nimmt die BCC-Kontrollkopie aus der Konfiguration.
 # 2026-11-25a: eBay-Stornos werden in Amicron als Rechnung mit 0,00 EUR erfasst und zurueckdatiert (Matthias). Bisher
 #   haette der Versand sie verschickt (Auswahl nach Dateidatum, Betrag ungeprueft). Jetzt: Rechnungsbetrag 0,00 ->
 #   "ignoriert (Betrag 0,00 EUR)" (still, grau). Rechnungsdatum mehr als "max_rueckdatierung_tage" (Standard 3) vor dem
@@ -376,7 +380,7 @@ def _protokolliere_einmal(pfad, rnr, status, kanal, empfaenger, pdf, modus):
 def lade_sperre(pfad):
     s = set()
     if os.path.exists(pfad):
-        with open(pfad, encoding="utf-8") as f:
+        with open(pfad, encoding="utf-8-sig") as f:      # -sig: Editor-BOM (12-08a)
             for z in f:
                 z = z.split("#")[0].strip()
                 if z:
@@ -471,7 +475,7 @@ def baue_mail(cfg, rnr, empfaenger, pdf_pfad, kanal="", fremdbeleg="", rechnungs
     msg.set_content(ersetze(cfg.get("text", "Guten Tag,\n\nanbei erhalten Sie Ihre Rechnung Nr. {rnr}.\n"), werte))
     vp = vorlage_pfad(cfg)
     if vp:
-        with open(vp, encoding="utf-8") as f:            # fehlt die Vorlage -> Fehler -> keine Mail (fail-closed)
+        with open(vp, encoding="utf-8-sig") as f:        # fehlt die Vorlage -> Fehler -> keine Mail (fail-closed)
             h = ersetze(f.read(), werte, html_esc=True)
         h, bilder = html_mit_cid(h, absender.split("@", 1)[-1] or "gasecenter-augsburg.de")
         msg.add_alternative(h, subtype="html")
@@ -979,7 +983,7 @@ def main(argv=None):
     ap.add_argument("--trocken", action="store_true", help="nur Bericht, nichts senden (überschreibt modus)")
     ap.add_argument("--quelle", default="geplant", help="geplant (Aufgabenplanung) oder manuell")
     a = ap.parse_args(argv)
-    with open(a.config, encoding="utf-8") as f:
+    with open(a.config, encoding="utf-8-sig") as f:      # -sig: Konfig mit Editor-BOM (12-08a)
         cfg = json.load(f)
     st = fuehre_aus(cfg, "bericht" if a.trocken else None, a.quelle)
     if st.get("laeuft_bereits"):
@@ -1099,6 +1103,10 @@ def _selftest():
     # --- HTML-Mail mit Vorlage ---
     import tempfile as _tf
     _d = _tf.mkdtemp()
+    _sp = os.path.join(_d, "nie_senden_bom.txt")
+    with open(_sp, "w", encoding="utf-8-sig") as _f:      # so speichert der Editor "UTF-8 mit BOM"
+        _f.write("1710014  # erledigt\n1710015\n")
+    check("nie_senden.txt mit BOM: erste Nummer bleibt gesperrt", lade_sperre(_sp), {"1710014", "1710015"})
     _pdf = os.path.join(_d, "r.pdf")
     open(_pdf, "wb").write(b"%PDF-1.4 test")
     _vor = os.path.join(_d, "v.html")

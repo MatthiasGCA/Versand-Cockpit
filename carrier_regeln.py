@@ -58,7 +58,13 @@ Siehe ist_auslands_kleinpaket() und die Konstanten KLEINPAKET_*.
 import html
 import re
 
-VERSION = "2026-12-07a"
+VERSION = "2026-12-10a"
+# 2026-12-10a: (1) POSTFILIALE/DHL-Filiale OHNE Postnummer ist kein Fehler mehr, wenn die Rechnung eine E-Mail-Adresse
+#   hat: die geht dann im DHL-Export ins Feld "Empfaenger E-Mail-Adresse" (bei der Filiale Pflicht, Matthias) -
+#   Ergebnis-Schluessel "empf_email", Grund nennt es. Ohne E-Mail bleibt der Fehler. Packstation ohne Postnummer
+#   bleibt Fehler (dort hilft keine E-Mail). (2) Der Pruefhinweis "Packstation/... bitte manuell prüfen" entfaellt bei
+#   einer reinen PACKSTATION (Matthias: klappt problemlos, DHL-Meldungen werden ohnehin kontrolliert) - bei
+#   Postfach/Postfiliale/DHL-Filiale/-Paketshop bleibt er.
 # 2026-12-07a: "(Post)Schliessfach N" / "Briefkasten N" hinter der Hausnummer ist ein Zusatz wie "Wohnung N"
 #   ("Birnbaumteich 1 Postschliessfach 8", Ferienpark, real 1718008): vorher Hausnr "8", Strasse "Birnbaumteich 1
 #   Postschliessfach" + Hinweis "Strasse enthaelt eine Ziffer". Jetzt Strasse "Birnbaumteich", Nr "1", Zusatz
@@ -279,6 +285,18 @@ _RE_NICHT_DPD = re.compile(
 # bekommt aber einen HINWEIS zur Pruefung (Matthias: "ein DPD Paketshop waere kein Problem, DHL
 # schon oder Hermes").
 # Zustellung NUR mit DHL-Postnummer (Postfach nicht - dort genuegt die Postfach-Nummer)
+# Reine Packstation (ohne Postfach/Filiale/Paketshop im selben Text): kein Pruefhinweis mehr (2026-12-10a).
+_RE_PACKSTATION = re.compile(r"pack[\s-]?stat?i?on|paketstation", re.I)
+_RE_ANDERE_ABHOLSTELLE = re.compile(
+    r"postfach|\bpost[\s-]?fil+i?ale\b|\bdhl[\s-]?(?:fil+i?ale|paket[\s-]?shop|service[\s-]?point)", re.I)
+PRUEF_HINWEIS_ABHOLSTELLE = "Packstation/Postfach/Postfiliale/DHL-Filiale - bitte manuell prüfen"
+OHNE_POSTNUMMER_FEHLER = "Packstation/Postfiliale ohne Postnummer"
+
+
+def _ist_reine_packstation(text):
+    return bool(_RE_PACKSTATION.search(text or "")) and not _RE_ANDERE_ABHOLSTELLE.search(text or "")
+
+
 _RE_POSTNR_PFLICHT = re.compile(r"pack[\s-]?stat?i?on|paketstation|\bpost[\s-]?fil+i?ale\b|\bdhl[\s-]?fil+i?ale", re.I)
 _RE_POSTNR_TEXT = re.compile(r"(?:post[\s-]?(?:nummer|num\.?|nr\.?|no\.?|n\.?(?=\s*[:.#]?\s*\d))|\bpnr\.?)\s*[:.#]?\s*(\d{6,10})\b", re.I)
 _RE_STATION_MIT_PNR = re.compile(
@@ -681,12 +699,15 @@ def analysiere_adresse(zeilen):
         # Gesucht wird in Strasse UND Zusatzzeilen (Kunden schreiben "DHL Filiale"/"Paketshop 123"
         # oft in die Zusatzzeile); der NAME wird bewusst nicht durchsucht (Nachname "Hermes").
         such_text = " ".join([strasse_roh] + list(out["zusatz"]))
+        reine_packstation = _ist_reine_packstation(such_text + " " + out["name"])   # kein Hinweis (12-10a)
         if _RE_NICHT_DPD.search(such_text):
             out["packstation"] = True
-            out["hinweise"].append("Packstation/Postfach/Postfiliale/DHL-Filiale - bitte manuell prüfen")
+            if not reine_packstation:
+                out["hinweise"].append(PRUEF_HINWEIS_ABHOLSTELLE)
         if _RE_POSTNR_PFLICHT.search(such_text + " " + out["name"]) and not out["packstation"]:
             out["packstation"] = True                 # Station nur in der Namenszeile genannt
-            out["hinweise"].append("Packstation/Postfach/Postfiliale/DHL-Filiale - bitte manuell prüfen")
+            if not reine_packstation:
+                out["hinweise"].append(PRUEF_HINWEIS_ABHOLSTELLE)
         mit_name = such_text + " " + out["name"]
         postnr_wort = _RE_POSTNR_TEXT.search(mit_name) or re.search(r"post[\s-]?(?:nummer|num|nr|no)\b|post[\s-]?n\.", such_text, re.I)
         if postnr_wort and not _RE_POSTNR_PFLICHT.search(mit_name) and not re.search(r"postfach", such_text, re.I):
@@ -695,7 +716,7 @@ def analysiere_adresse(zeilen):
                                  "DHL hält das für eine Hausadresse (Rücksendung). Beim Kunden Packstation/Filiale "
                                  "erfragen und über \"Adresse bearbeiten\" eintragen")
         if _RE_POSTNR_PFLICHT.search(such_text + " " + out["name"]) and not _postnummer_einordnen(out, strasse_roh):
-            out["fehler"].append("Packstation/Postfiliale ohne Postnummer - DHL stellt so nicht zu (Rücksendung). "
+            out["fehler"].append(OHNE_POSTNUMMER_FEHLER + " - DHL stellt so nicht zu (Rücksendung). "
                                  "Postnummer beim Kunden erfragen und über \"Adresse bearbeiten\" als Zusatzzeile "
                                  "eintragen")
         out["abholstelle"] = sorted({m.group(0).lower() for m in _RE_ABHOLSTELLE.finditer(such_text)})
@@ -1150,9 +1171,20 @@ def bewerte_rechnung(r):
         # carrier_export.py) - fehlt sie, blockiert das den Export NICHT
         # (Feld bleibt leer), wird aber angezeigt, damit es auffaellt.
         hinweise.append("Keine Kundennummer erkannt - Empfängerreferenz bleibt beim DPD-Export leer")
+    # Postfiliale/DHL-Filiale OHNE Postnummer (2026-12-10a): DHL braucht dann die E-Mail-Adresse des Empfaengers
+    # (Benachrichtigung) - steht eine auf der Rechnung, geht sie in den DHL-Export und der Fehler entfaellt.
+    empf_email = ""
+    if carrier == DHL and any(f.startswith(OHNE_POSTNUMMER_FEHLER) for f in fehler):
+        _ziel_name = _ziel_txt + " " + (adr["name"] or "")
+        _filiale = re.search(r"\bpost[\s-]?fil+i?ale\b|\bdhl[\s-]?fil+i?ale", _ziel_name, re.I)
+        _mail = (r.get("email") or "").strip()
+        if _filiale and not _RE_PACKSTATION.search(_ziel_name) and re.match(r"^[^@\s;]+@[^@\s;]+\.[^@\s;]+$", _mail):
+            fehler = [f for f in fehler if not f.startswith(OHNE_POSTNUMMER_FEHLER)]
+            empf_email = _mail
+            grund += ", Postfiliale ohne Postnummer → E-Mail-Adresse an DHL"
     status = "fehler" if fehler else ("warn" if hinweise else "ok")
     return {
-        "rnr": rnr, "datei": r.get("datei", ""), "adresse": adr,
+        "rnr": rnr, "datei": r.get("datei", ""), "adresse": adr, "empf_email": empf_email,
         "kennungen": sorted(kenn), "gewicht": gewicht, "kdnr": kdnr,
         "carrier": carrier, "ausland": bool(adr["land"]) and adr["land"] != "DE",
         "grund": grund, "fehler": fehler, "hinweise": hinweise, "status": status,
@@ -1370,9 +1402,10 @@ def selftest():
                    (["A B", "12345678", "Paketstation 133", "12345 Ort"], "Paketstation"),
                    (["A B", "12345678", "Pack Station 133", "12345 Ort"], "Pack Station")):
         b_x = _ab("wapo", 0.5, z_)
-        check("%s -> DPD nicht moeglich, DHL (mit Hinweis)" % n_,
+        _rein = "station" in n_.lower()                 # reine Packstation: kein Pruefhinweis mehr (12-10a)
+        check("%s -> DPD nicht moeglich, DHL (%s)" % (n_, "ohne Hinweis" if _rein else "mit Hinweis"),
               (b_x["carrier"], b_x["status"], any("bitte manuell prüfen" in h for h in b_x["hinweise"])),
-              (DHL, "warn", True))
+              (DHL, "ok" if _rein else "warn", not _rein))
     b_nm = _ab("wapo", 0.5, ["Paul Hermes", "Hauptstr. 5", "12345 Ort"])
     check("Nachname Hermes in der Namenszeile: KEIN Abholstellen-Hinweis, bleibt DPD",
           (b_nm["carrier"], any("Abholstelle" in h for h in b_nm["hinweise"])), (DPD, False))
@@ -1392,6 +1425,25 @@ def selftest():
           (any("Postfiliale" in h for h in b_pf["hinweise"]), KLEINPAKET_HINWEIS in b_pf["hinweise"],
            b_pf["kleinpaket"], "Postfiliale" in b_pf["grund"]),
           (True, False, True, True))
+    check("Postfiliale ohne Postnummer und OHNE E-Mail -> Fehler bleibt, keine E-Mail",
+          (b_pf["status"], b_pf["empf_email"]), ("fehler", ""))
+    b_pfm = bewerte_rechnung(dict(r_pf, email="kunde@example.org"))
+    check("Postfiliale ohne Postnummer MIT E-Mail (12-10a) -> kein Fehler, E-Mail an DHL, Pruefhinweis bleibt",
+          (b_pfm["carrier"], b_pfm["status"], b_pfm["fehler"], b_pfm["empf_email"],
+           "E-Mail-Adresse an DHL" in b_pfm["grund"]), (DHL, "warn", [], "kunde@example.org", True))
+    b_pfa = bewerte_rechnung(dict(r_pf, email="abc123@marketplace.amazon.de",
+                                  adresse_zeilen=["Max Muster", "DHL Filiale 512", "DE-26188 Edewecht"]))
+    check("DHL-Filiale ohne Postnummer mit (Amazon-)E-Mail -> E-Mail an DHL", (b_pfa["status"], b_pfa["empf_email"]),
+          ("warn", "abc123@marketplace.amazon.de"))
+    b_pfp = bewerte_rechnung(dict(r_pf, email="kunde@example.org",
+                                  adresse_zeilen=["Max Muster", "Packstation 105", "DE-68307 Mannheim"]))
+    check("Packstation ohne Postnummer: E-Mail hilft nicht -> Fehler bleibt",
+          (b_pfp["status"], b_pfp["empf_email"]), ("fehler", ""))
+    b_pfk = bewerte_rechnung(dict(r_pf, email="kein-mail-text",))
+    check("Postfiliale: ungueltige E-Mail -> Fehler bleibt", b_pfk["status"], "fehler")
+    b_pfn = bewerte_rechnung(dict(r_pf, email="kunde@example.org",
+                                  adresse_zeilen=["Max Muster", "12345678", "Postfiliale 511", "DE-26188 Edewecht"]))
+    check("Postfiliale MIT Postnummer -> keine E-Mail noetig", (b_pfn["status"], b_pfn["empf_email"]), ("warn", ""))
     for zeilen_, name_ in ((["A B", "Post-Filiale 12", "12345 Ort"], "Post-Filiale"),
                            (["A B", "Post Filiale 12", "12345 Ort"], "Post Filiale"),
                            (["A B", "Postfiliale Direkt 511", "12345 Ort"], "Postfiliale Direkt")):
@@ -1692,8 +1744,8 @@ def selftest():
           "positionen": [{"kennungen": ["wapo"], "lagerorte": ["Regal 8, E0"]}],
           "zeilen_ok": True, "summe_ok": True, "vollstaendig_ok": True}
     b6 = bewerte_rechnung(r6)
-    check("Rechnung 1705540 (Packstation) -> DHL statt DPD, warn", (b6["carrier"], b6["status"]),
-          (DHL, "warn"))
+    check("Rechnung 1705540 (Packstation) -> DHL statt DPD, seit 12-10a ohne Pruefhinweis (ok)",
+          (b6["carrier"], b6["status"]), (DHL, "ok"))
     check("Rechnung 1705540 -> automatisch DHL Kleinpaket, kein Umstell-Hinweis mehr (2026-11-16)",
           (b6["kleinpaket"], KLEINPAKET_HINWEIS in b6["hinweise"], "Kleinpaket" in b6["grund"]), (True, False, True))
 
@@ -1705,9 +1757,9 @@ def selftest():
                                                  "kennungen": [kenn_], "lagerorte": []}],
                                  "zeilen_ok": True, "summe_ok": True, "vollstaendig_ok": True})
     b_k = _ps("wapo", 0.4, 12.0)
-    check("Packstation Wapo 0,4 kg 12 EUR -> DHL Kleinpaket, Pruefhinweis bleibt (warn)",
+    check("Packstation Wapo 0,4 kg 12 EUR -> DHL Kleinpaket, seit 12-10a ohne Pruefhinweis (ok)",
           (b_k["carrier"], b_k["kleinpaket"], KLEINPAKET_HINWEIS in b_k["hinweise"],
-           any("bitte manuell prüfen" in h for h in b_k["hinweise"]), b_k["status"]), (DHL, True, False, True, "warn"))
+           any("bitte manuell prüfen" in h for h in b_k["hinweise"]), b_k["status"]), (DHL, True, False, False, "ok"))
     check("Packstation Wapo 1,0 kg (Grenze inklusive) -> Kleinpaket", _ps("wapo", 1.0, 12.0)["kleinpaket"], True)
     b_g = _ps("wapo", 1.2, 12.0)
     check("Packstation Wapo 1,2 kg -> DHL-Paket, kein Kleinpaket", (b_g["carrier"], b_g["kleinpaket"]), (DHL, False))

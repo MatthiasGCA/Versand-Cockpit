@@ -48,7 +48,9 @@ from datetime import datetime
 import carrier_regeln as regeln
 import carrier_statistik
 
-VERSION = "2026-12-10a"
+VERSION = "2026-12-10b"
+# 2026-12-10b: DHL "Empfaenger E-Mail-Adresse" = b["empf_email"] (carrier_regeln 2026-12-10a setzt sie nur bei
+#   Postfiliale/DHL-Filiale OHNE Postnummer - dort Pflicht, Matthias). Sonst bleibt das Feld leer wie bisher.
 # 2026-12-10a: DHL-Empfaenger-Telefonfeld bleibt LEER (vorher " "+Rechnungsnummer aus der Amicron-Musterdatei; Matthias:
 #   Rechnungsnummer stand doppelt). Kein Folgeprogramm liest es: Sendungsnummern-Sync nutzt Empfaengerreferenz bzw.
 #   Kostenstelle, scan_druck/label_erkennen "Sendungsref."/"Kostenstelle:" - Sendungs-/Empfaengerreferenz bleiben.
@@ -131,6 +133,7 @@ def _dhl_dpd_zeile(b, ist_dpd, gewicht=None):
     siehe _dhl_zeilen()."""
     a = b["adresse"]
     name2, name3 = _name2_name3(a)
+    empf_email = ""
     if ist_dpd:
         produkt, abrechnung = DPD_PRODUKT
         empf_ref = b.get("kdnr") or ""
@@ -144,6 +147,7 @@ def _dhl_dpd_zeile(b, ist_dpd, gewicht=None):
             produkt, abrechnung = DHL_PRODUKT.get(a["land"], DHL_PRODUKT_DEFAULT)
         empf_ref = b["rnr"]                     # DHL: Referenz = Rechnungsnummer
         empf_telefon = ""                        # seit 2026-12-10a leer (vorher " "+Rnr), siehe Modul-Kopf
+        empf_email = regeln.bereinige(b.get("empf_email") or "")   # nur Postfiliale ohne Postnummer (12-10b)
         nachnahme = ("", "", "", "", "", "")
     ab = ABSENDER_DHL_DPD
     zeile = [
@@ -153,7 +157,7 @@ def _dhl_dpd_zeile(b, ist_dpd, gewicht=None):
         ab["email"], ab["telefon"],
         a["name"], name2, name3,                 # Name nicht getrennt (Kundenwunsch)
         a["strasse"], a["hausnr"], a["plz"], a["ort"], regeln.iso3(a["land"]),
-        "", empf_telefon,
+        empf_email, empf_telefon,
         _gewicht_txt(gewicht if gewicht is not None else b["gewicht"]),
         empf_ref, produkt, abrechnung,
         *nachnahme,
@@ -307,6 +311,12 @@ def selftest():
     check("DHL DE: Produkt/Abrechnung", (z[24], z[25]), ("V01PAK", "52148008630101"))
     check("DHL DE: Land ISO3", z[19], "DEU")
     check("DHL DE: Telefon-Feld leer (seit 12-10a)", z[21], "")
+    check("DHL DE: E-Mail-Feld ohne empf_email leer", z[20], "")
+    z_m = _dhl_dpd_zeile(dict(b_dhl_de, empf_email="kunde@example.org"), False)
+    check("DHL Postfiliale ohne Postnummer: E-Mail im Feld 'Empfänger E-Mail-Adresse'",
+          (DHL_DPD_SPALTEN[20], z_m[20]), ("Empfänger E-Mail-Adresse", "kunde@example.org"))
+    check("DPD: E-Mail-Feld bleibt leer, auch mit empf_email",
+          _dhl_dpd_zeile(dict(b_dhl_de, empf_email="kunde@example.org"), True)[20], "")
     check("DHL DE: Name ungetrennt, ohne Zusatz Name 2/3 leer", (z[12], z[13], z[14]),
           ("Max-Peter Muster", "", ""))
     check("DHL DE: Gewicht Komma-Format", z[22], "3,8000")

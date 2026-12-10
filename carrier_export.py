@@ -29,8 +29,8 @@ DHL_RG1703056.csv, DPD_RG1705331.csv, Brief_RG1705321.csv, Großbrief_RG1705349.
       die vier "Service - Nachnahme"-Felder IBAN/BIC/Zahlungsempfänger/
       Bankname sind zweckentfremdet und tragen IMMER die festen Werte
       34/23/5/16 (von Matthias bestaetigt, unabhaengig von der Rechnung).
-    - Empfänger Telefonnummer: bei DHL zweckentfremdet zu " "+Rechnungsnummer
-      (fuehrendes Leerzeichen), bei DPD leer - beides aus den Mustern uebernommen.
+    - Empfänger Telefonnummer: leer (DHL bis 2026-12-09 nach Amicron-Muster " "+Rechnungsnummer,
+      auf Matthias' Wunsch entfernt - die Rechnungsnummer stand doppelt), bei DPD schon immer leer.
     - DHL-Produkt/Abrechnungsnummer nach Empfängerland: DE -> V01PAK /
       52148008630101, alle anderen Laender (nur AT im Muster belegt) ->
       V53WPAK.V53VV / 52148008635303 (Default fuer nicht belegte Laender,
@@ -48,7 +48,10 @@ from datetime import datetime
 import carrier_regeln as regeln
 import carrier_statistik
 
-VERSION = "2026-10-05a"
+VERSION = "2026-12-10a"
+# 2026-12-10a: DHL-Empfaenger-Telefonfeld bleibt LEER (vorher " "+Rechnungsnummer aus der Amicron-Musterdatei; Matthias:
+#   Rechnungsnummer stand doppelt). Kein Folgeprogramm liest es: Sendungsnummern-Sync nutzt Empfaengerreferenz bzw.
+#   Kostenstelle, scan_druck/label_erkennen "Sendungsref."/"Kostenstelle:" - Sendungs-/Empfaengerreferenz bleiben.
 # 2026-10-05a: exportiere(gesperrt=...) - jede Rechnungsnummer hoechstens EINMAL ueber alle
 #   Carrier-Dateien (Auswahl aus carrier_statistik.exportierbare()); schon frueher
 #   exportierte Rechnungsnummern (gesperrt) werden nicht noch einmal geschrieben.
@@ -140,7 +143,7 @@ def _dhl_dpd_zeile(b, ist_dpd, gewicht=None):
         else:
             produkt, abrechnung = DHL_PRODUKT.get(a["land"], DHL_PRODUKT_DEFAULT)
         empf_ref = b["rnr"]                     # DHL: Referenz = Rechnungsnummer
-        empf_telefon = " " + b["rnr"]            # zweckentfremdet, siehe Modul-Kopf
+        empf_telefon = ""                        # seit 2026-12-10a leer (vorher " "+Rnr), siehe Modul-Kopf
         nachnahme = ("", "", "", "", "", "")
     ab = ABSENDER_DHL_DPD
     zeile = [
@@ -297,15 +300,15 @@ def selftest():
         else:
             n_fail.append("%s: erwartet %r, war %r" % (name, soll, ist))
 
-    b_dhl_de = _bsp("1705334", "pax1", 3.8, ["Karl-Heinz Kurz", "Stormstr. 98", "47445 Moers"])
+    b_dhl_de = _bsp("1705334", "pax1", 3.8, ["Max-Peter Muster", "Musterstr. 98", "47445 Moers"])
     z = _dhl_dpd_zeile(b_dhl_de, False)
     check("DHL DE: Sendungsreferenz=Empfängerreferenz=Rnr",
           (z[0], z[23]), ("1705334", "1705334"))
     check("DHL DE: Produkt/Abrechnung", (z[24], z[25]), ("V01PAK", "52148008630101"))
     check("DHL DE: Land ISO3", z[19], "DEU")
-    check("DHL DE: Telefon-Feld = Leerzeichen+Rnr", z[21], " 1705334")
+    check("DHL DE: Telefon-Feld leer (seit 12-10a)", z[21], "")
     check("DHL DE: Name ungetrennt, ohne Zusatz Name 2/3 leer", (z[12], z[13], z[14]),
-          ("Karl-Heinz Kurz", "", ""))
+          ("Max-Peter Muster", "", ""))
     check("DHL DE: Gewicht Komma-Format", z[22], "3,8000")
     b_z1 = _bsp("1700010", "pax1", 2.0, ["Max Muster", "Muster GmbH", "Weg 1", "12345 Ort"])
     z = _dhl_dpd_zeile(b_z1, False)

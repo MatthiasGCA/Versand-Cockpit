@@ -51,7 +51,19 @@ try:
 except Exception:
     _HAS_REPORTLAB = False
 # ============================ KONFIGURATION ============================
-VERSION = "2026-11-25a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+VERSION = "2026-12-14a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+# 2026-12-14a: (1) BESTELLUNGEN OHNE LABEL: Das Cockpit liest jetzt carrier_statistik.csv (Schritt 2 im Carrier-Dashboard)
+#   mit. Jede HEUTE als DHL/DPD exportierte Bestellung, zu der kein Label im Ordner liegt und die nicht gedruckt wurde,
+#   steht rot "OHNE LABEL" in der Versender-Kachel, zaehlt als offen (Countdown, Kreis, kein gruener Hintergrund, Live-
+#   Spiegel) und der Scan ihrer Rechnungsnummer sagt "KEIN LABEL vorhanden". Anlass 14.12.: 1719231/1719558/1719584 hatte
+#   DPD als fehlerhaft abgelehnt, sie steckten im Sammeldruck SAM-8/SAM-13 und fielen niemandem auf. Knopf "Ohne Label
+#   erledigt" quittiert die Liste (z.B. storniert/anders verschickt; ohne_label_quittiert.txt im Netzordner). Abgleich
+#   gegen die Daten seit 16.11.: nur Einzelfaelle (heute genau die drei). (2) Sammeldruck mit fehlenden Labels meldet
+#   ROT inkl. Rechnungsnummern (vorher gruen "n OHNE LABEL" ohne Nummern). (3) Tagesrekord/"Heute gesamt": beide Zahlen
+#   kommen jetzt aus EINER Lesung der statistik.csv (alle 10 s bzw. sofort nach einem Druck), beide zaehlen BESTELLUNGEN.
+#   Vorher zaehlte "Heute gesamt" Labels aus dem Speicher dieses Cockpits, der Rekord Bestellungen aus der Datei und wurde
+#   nur neu berechnet, wenn sich der eigene Zaehler aenderte (Matthias 14.12.: Rekord nur einmal aktualisiert, Heute-Zahl
+#   unter dem Rekord). Ein heutiger Rekord heisst "NEUER TAGESREKORD ... heute".
 # 2026-11-25a: (1) Blaues EAN-Fenster zeigt jetzt die ARTIKEL MIT BARCODE einzeln (je Zeile, Menge, Haken sobald gescannt,
 #   "noch n×") plus "Alle anderen Artikel: kein Barcode - nicht scannen" - der Packer weiss bei gemischten Bestellungen,
 #   was gescannt werden muss (Matthias 25.11.); auch im roten "Falscher Artikel"-Fenster. (2) Das Fenster lief bei langen
@@ -477,6 +489,12 @@ DRUCK_LOG_AUFBEWAHRUNG_TAGE = 90
 # Ordner; live_upload.py auf dem Lager-PC (dort liegt das Upload-Token) schickt
 # sie an die Webseite. Leerer Pfad = Funktion aus.
 LIVE_STATUS_DATEI = r"\\DESKTOP-N2H75H\Netzwerk\Paketscheine\cockpit_live.json"
+# Bestellungen ohne Label (2026-12-14a): Export-Protokoll des Carrier-Dashboards (Schritt 2, je Rechnung
+# Datum;Carrier;Gewicht;Land;Ausland;Rnr) und die Quittungsliste ("Ohne Label erledigt"). Leer = Funktion aus.
+CARRIER_STATISTIK_CSV = r"\\DESKTOP-N2H75H\Netzwerk\Paketscheine\carrier_statistik.csv"
+OHNE_LABEL_QUITTIERT = r"\\DESKTOP-N2H75H\Netzwerk\Paketscheine\ohne_label_quittiert.txt"
+OHNE_LABEL_VERSENDER = {"DHL": "DHL", "DPD": "DPD"}   # Carrier im Export -> Versender-Kachel (Post: kein Rnr-Label)
+TAGES_PRUEF_SEK = 10              # so oft werden Statistik/Export auf Aenderungen geprueft
 LIVE_MIT_NAMEN = False        # True = Empfaengernamen der offenen Auftraege mit
                               # uebertragen (Kundendaten!), sonst nur Rechnungsnummern
 LIVE_MIN_ABSTAND_S = 5        # frueheste Wiederholung bei Aenderung
@@ -611,6 +629,15 @@ class Zustand:
         # VERSCHWINDEN_TOLERANZ aufeinanderfolgende Polls fehlen, bevor sie
         # wirklich als entfernt gilt.
         self.fehlend_seit = {}
+        # Tagesdaten aus den Netz-Dateien (2026-12-14a, siehe tagesdaten_auffrischen):
+        self.tages_sig = None            # Signatur statistik.csv (+Nachtrag, Datum) der letzten Lesung
+        self.export_sig = None           # dito carrier_statistik.csv
+        self.quitt_sig = None            # dito ohne_label_quittiert.txt
+        self.tages_pruef_ts = 0.0        # monotone Zeit der letzten Pruefung
+        self.gedruckt_heute_rnr = set()  # heute gedruckte Rechnungsnummern (alle Cockpits)
+        self.rekord = (None, 0)          # (datum_iso, bestellungen) des Rekordtags
+        self.export_heute = {}           # rnr -> Versender: heute per DHL/DPD exportiert
+        self.ohne_label_quittiert = set()
 VERSCHWINDEN_TOLERANZ = 2         # so viele Polls darf eine Datei aus dem
                                    # Listing fehlen, bevor sie als geloescht/
                                    # verschoben gilt (siehe Zustand.fehlend_seit)
@@ -1300,6 +1327,7 @@ def aktiviere_notbetrieb():
     Statistik); Live-Spiegel aus. Vor dem Start des Cockpits aufrufen."""
     global LABEL_ORDNER, POST_ZUORDNUNG_CSV, SAMMEL_ZUORDNUNG_CSV, MENGEN_ZUORDNUNG_CSV
     global EAN_ZUORDNUNG_CSV, DRUCK_LOG, STATISTIK_DATEI, LIVE_STATUS_DATEI, NOTBETRIEB
+    global CARRIER_STATISTIK_CSV, OHNE_LABEL_QUITTIERT
     os.makedirs(NOTFALL_ORDNER, exist_ok=True)
     LABEL_ORDNER = NOTFALL_ORDNER
     POST_ZUORDNUNG_CSV = os.path.join(NOTFALL_ORDNER, "post_zuordnung.csv")
@@ -1308,6 +1336,8 @@ def aktiviere_notbetrieb():
     EAN_ZUORDNUNG_CSV = os.path.join(NOTFALL_ORDNER, "ean_zuordnung.csv")
     DRUCK_LOG = os.path.join(NOTFALL_ORDNER, "gedruckt.log")
     STATISTIK_DATEI = os.path.join(NOTFALL_ORDNER, "statistik.csv")
+    CARRIER_STATISTIK_CSV = os.path.join(NOTFALL_ORDNER, "carrier_statistik.csv")
+    OHNE_LABEL_QUITTIERT = os.path.join(NOTFALL_ORDNER, "ohne_label_quittiert.txt")
     LIVE_STATUS_DATEI = ""
     NOTBETRIEB = True
 def uebernehme_notbetrieb_daten(notfall_ordner, druck_log, statistik_datei):
@@ -1530,14 +1560,148 @@ def highscore_tag(pfad):
 def highscore_text(pfad):
     """Zweizeiliger Text fuer die Tagesrekord-Anzeige in der Kopfzeile."""
     d, n = highscore_tag(pfad)
+    return rekord_text(d, n)
+def rekord_text(d, n, heute=None):
+    """Zweizeiliger Rekord-Text aus (datum_iso, anzahl). Ist der Rekord von heute: 'NEUER TAGESREKORD ... heute'."""
     if not d or n <= 0:
         return "★ TAGESREKORD\n– noch keiner –"
+    wort = "Bestellung" if n == 1 else "Bestellungen"
+    if heute and d == heute:
+        return f"★ NEUER TAGESREKORD\n{n} {wort} · heute"
     try:
         dd = datetime.strptime(d, "%Y-%m-%d").strftime("%d.%m.%Y")
     except ValueError:
         dd = d
-    wort = "Bestellung" if n == 1 else "Bestellungen"
     return f"★ TAGESREKORD\n{n} {wort} · {dd}"
+def _datei_sig(pfad):
+    try:
+        st = os.stat(pfad)
+        return (st.st_mtime, st.st_size)
+    except (OSError, ValueError, TypeError):
+        return None
+def tages_statistik(pfad, heute):
+    """EINE Lesung der Statistik-CSV (+ lokal wartende Nachtraege) fuer Kopfzeile und Kacheln:
+    {"pv": Counter heute gedruckter Labels je Versender, "rnr": set heute gedruckter Rechnungsnummern,
+     "rekord": (datum_iso, bestellungen)}. None bei Lesefehler (Anzeige behaelt dann den alten Stand).
+    Rekord = Tag mit den meisten EINDEUTIGEN Rechnungsnummern; bei Gleichstand der neuere Tag."""
+    try:
+        with open(pfad, encoding="utf-8", errors="replace") as f:
+            next(f, None)                   # Kopfzeile
+            zeilen = f.readlines()
+    except FileNotFoundError:
+        zeilen = []
+    except OSError:
+        return None
+    zeilen += _nachtrag_text(pfad).splitlines()
+    tage = defaultdict(set)
+    pv = Counter()
+    for zeile in zeilen:
+        t = zeile.strip().split(";")
+        if len(t) < 3 or not t[0] or not t[2] or not t[0][:1].isdigit():
+            continue
+        tage[t[0]].add(t[2])
+        if t[0] == heute and len(t) >= 4:
+            try:
+                pakete = int(t[3])
+            except ValueError:
+                pakete = 1
+            pv[t[1]] += pakete
+    rekord = (None, 0)
+    if tage:
+        best = max(tage, key=lambda d: (len(tage[d]), d))
+        rekord = (best, len(tage[best]))
+    return {"pv": pv, "rnr": set(tage.get(heute, ())), "rekord": rekord}
+def lade_export_heute(pfad, heute):
+    """{rnr: versender} der HEUTE im Carrier-Dashboard (Schritt 2) als DHL/DPD exportierten Bestellungen
+    aus carrier_statistik.csv. Fehlt die Datei: {}. Lesefehler: None (alter Stand bleibt)."""
+    erg = {}
+    try:
+        with open(pfad, encoding="utf-8-sig", errors="replace") as f:
+            for zeile in f:
+                t = zeile.rstrip("\r\n").split(";")
+                if len(t) < 6 or t[0] != heute:
+                    continue
+                v = OHNE_LABEL_VERSENDER.get(t[1].strip())
+                rn = re.sub(r"\D", "", t[5])
+                if v and rn:
+                    erg[rn] = v
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    return erg
+def lade_quittiert(pfad):
+    """Rechnungsnummern aus ohne_label_quittiert.txt (+ lokale Nachtraege). None bei Lesefehler."""
+    try:
+        with open(pfad, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    except OSError:
+        return None
+    text += "\n" + _nachtrag_text(pfad)
+    return {re.sub(r"\D", "", z.split("\t")[0]) for z in text.splitlines()
+            if re.sub(r"\D", "", z.split("\t")[0])}
+def tagesdaten_auffrischen(z, heute):
+    """Liest statistik.csv, carrier_statistik.csv und die Quittungsliste neu, wenn sie sich geaendert haben
+    (Signatur = mtime+Groesse, dazu das Datum). Setzt gedruckt_heute_pv/-rnr, rekord, export_heute,
+    ohne_label_quittiert. Rueckgabe True, wenn etwas neu gelesen wurde."""
+    neu = False
+    sig = (_datei_sig(STATISTIK_DATEI), _datei_sig(_nachtrag_pfad(STATISTIK_DATEI)), heute)
+    if sig != z.tages_sig:
+        ts = tages_statistik(STATISTIK_DATEI, heute)
+        if ts is not None:
+            with z.lock:
+                z.tages_sig = sig
+                z.gedruckt_heute_pv = ts["pv"]
+                z.gedruckt_heute_rnr = ts["rnr"]
+                z.rekord = ts["rekord"]
+            neu = True
+    if CARRIER_STATISTIK_CSV:
+        sig = (_datei_sig(CARRIER_STATISTIK_CSV), heute)
+        if sig != z.export_sig:
+            ex = lade_export_heute(CARRIER_STATISTIK_CSV, heute)
+            if ex is not None:
+                with z.lock:
+                    z.export_sig = sig
+                    z.export_heute = ex
+                neu = True
+    if OHNE_LABEL_QUITTIERT:
+        sig = (_datei_sig(OHNE_LABEL_QUITTIERT), _datei_sig(_nachtrag_pfad(OHNE_LABEL_QUITTIERT)))
+        if sig != z.quitt_sig:
+            q = lade_quittiert(OHNE_LABEL_QUITTIERT)
+            if q is not None:
+                with z.lock:
+                    z.quitt_sig = sig
+                    z.ohne_label_quittiert = q | z.ohne_label_quittiert
+                neu = True
+    return neu
+def ohne_label_liste(z):
+    """{versender: [rnr, ...]}: heute als DHL/DPD exportiert, aber weder ein Label im Ordner/Archiv-Gedaechtnis
+    noch gedruckt (Druck-Log oder heutige Statistik) noch quittiert."""
+    out = defaultdict(list)
+    with z.lock:
+        for rn, v in z.export_heute.items():
+            if (rn in z.index or rn in z.archiv_index or rn in z.gedruckt
+                    or rn in z.gedruckt_heute_rnr or rn in z.ohne_label_quittiert):
+                continue
+            out[v].append(rn)
+    for v in out:
+        out[v].sort()
+    return dict(out)
+def quittiere_ohne_label(z, rnrs):
+    """Markiert Bestellungen ohne Label als erledigt (Speicher + ohne_label_quittiert.txt im Netzordner)."""
+    rnrs = [r for r in rnrs if r]
+    if not rnrs:
+        return
+    with z.lock:
+        z.ohne_label_quittiert |= set(rnrs)
+    if OHNE_LABEL_QUITTIERT:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        haenge_an_sicher(OHNE_LABEL_QUITTIERT, "".join(f"{r}\t{ts}\n" for r in rnrs))
+def _rnr_kurz(rnrs, maxn=8):
+    rnrs = sorted(rnrs)
+    return ", ".join(rnrs[:maxn]) + (f" +{len(rnrs) - maxn} weitere" if len(rnrs) > maxn else "")
 def lade_logo(pfad, zielhoehe):
     """Logo laden und auf ~zielhoehe px Hoehe bringen -> PhotoImage oder None.
     Bevorzugt Pillow (glatte Skalierung, auch JPG). Ohne Pillow nur PNG/GIF ueber
@@ -1753,7 +1917,7 @@ def drucke_sammel(z, code, ordner, station=None):
         if schon:
             teile.append(f"{len(schon)} bereits gedruckt")
         if fehlend:
-            teile.append(f"{len(fehlend)} ohne Label")
+            teile.append(f"{len(fehlend)} OHNE LABEL: {_rnr_kurz(fehlend)}")
         zusatz = (" (" + ", ".join(teile) + ")") if teile else ""
         return ("unbekannt", f"Sammelcode {code}: nichts zu drucken{zusatz}")
     # Seiten je Versender (= je Drucker) buendeln, Deckblatt voranstellen.
@@ -1837,7 +2001,8 @@ def drucke_sammel(z, code, ordner, station=None):
     if schon:
         teile.append(f"{len(schon)} schon vorher")
     if fehlend:
-        teile.append(f"{len(fehlend)} OHNE LABEL")
+        # 2026-12-14a: Nummern nennen + rot melden (vorher nur die Anzahl in der gruenen Erfolgsmeldung).
+        teile.append(f"{len(fehlend)} OHNE LABEL: {_rnr_kurz(fehlend)} - im Versandportal pruefen")
     deck_hint = "" if _HAS_REPORTLAB else " - OHNE Deckblatt (reportlab fehlt)"
     # "fehler" schon bei TEILWEISEM Fehlschlag (nicht erst wenn ALLES
     # fehlschlug): scheitert z.B. nur der DPD-Drucker, waren die anderen
@@ -1846,7 +2011,7 @@ def drucke_sammel(z, code, ordner, station=None):
     # die Fehlermeldung ging in der gruenen Erfolgsmeldung unter (bei einer
     # per EAN bestaetigten Sammeldruck-Bestellung sogar als grosses gruenes
     # "GEDRUCKT"-Overlay, siehe Aufrufer).
-    modus = "fehler" if druckfehler else "gedruckt"
+    modus = "fehler" if druckfehler else ("ohne_label" if fehlend else "gedruckt")
     return (modus, f"Sammeldruck {code} ({g['art']}): "
             + ", ".join(teile) + deck_hint)
 def finde_treffer(z, rn, ordner):
@@ -2086,6 +2251,13 @@ def verarbeite_scan(z, eingabe, ordner, erneut_callback=None):
                     f"{rn} wurde bereits gedruckt und ist archiviert - Label nicht "
                     f"mehr im Schnellzugriff. Bei Bedarf aus dem Archivordner drucken.",
                     None)
+        with z.lock:
+            exp_v = z.export_heute.get(rn)
+        if exp_v:
+            # 2026-12-14a: heute exportiert, aber kein Label da (z.B. vom Versandportal abgelehnt)
+            return ("unbekannt",
+                    f"{rn}: KEIN LABEL vorhanden - heute als {exp_v} exportiert, aber kein Label "
+                    f"im Ordner. Bitte im {exp_v}-Versandportal pruefen.", None)
         return ("unbekannt", f"Keine Sendung zu {rn} gefunden", None)
     versender = treffer[0][2]
     pakete = len(treffer)
@@ -2638,7 +2810,7 @@ def starte_cockpit():
         farben = {"gedruckt": "#00E676", "erneut": "#FFD54F",
                   "unbekannt": ROT, "kurz": ROT, "abbruch": MUTED,
                   "archiviert": WARN_GELB,
-                  "teil": WARN_GELB, "fehlt": ROT, "fehler": ROT,
+                  "teil": WARN_GELB, "fehlt": ROT, "fehler": ROT, "ohne_label": ROT,
                   "ean_start": "#29B6F6", "ean_teil": "#29B6F6", "ean_falsch": ROT,
                   "sam_ean_start": "#29B6F6", "sam_ean_falsch": ROT}
         meld_lbl.configure(text=meldung, fg=farben.get(status, FG))
@@ -2673,8 +2845,21 @@ def starte_cockpit():
     def beenden():
         stop.set()
         root.destroy()
+    def ohne_label_erledigt():
+        alle = sorted(rn for lst in ohne_label_liste(z).values() for rn in lst)
+        if not alle:
+            messagebox.showinfo("Ohne Label", "Es gibt keine Bestellungen ohne Label.")
+        elif messagebox.askyesno(
+                "Ohne Label erledigt",
+                f"{len(alle)} Bestellung(en) ohne Label als erledigt markieren?\n\n{_rnr_kurz(alle, 30)}\n\n"
+                "Nur bestaetigen, wenn diese Bestellungen storniert oder anders verschickt wurden."):
+            quittiere_ohne_label(z, alle)
+            meld_lbl.configure(text=f"{len(alle)} Bestellung(en) ohne Label als erledigt markiert.", fg=FG)
+            aktualisiere_anzeige()
+        scan_entry.focus_set()
     for txt, cmd in [("Statistik", zeige_statistik),
                      ("Ordner aktualisieren", ordner_aktualisieren),
+                     ("Ohne Label erledigt", ohne_label_erledigt),
                      ("Beenden", beenden)]:
         tk.Button(btns, text=txt, command=cmd, font=f_klein, bd=0,
                   bg="#3A3A44", fg=FG, activebackground="#4A4A55",
@@ -2755,6 +2940,20 @@ def starte_cockpit():
                           + " - Anzeige NICHT aktuell, kein Druck moeglich"] + warn_texte
         warnungen_lbl.configure(
             text=("⚠ " + "   |   ".join(warn_texte)) if warn_texte else "")
+        # Tagesdaten (Statistik, Export, Quittungen) sofort nach eigenem Druck, sonst alle TAGES_PRUEF_SEK
+        heute_iso = datetime.now().strftime("%Y-%m-%d")
+        if not z.offline:
+            with z.lock:
+                _summe_mem = sum(z.gedruckt_heute_pv.values())
+            if (_summe_mem != z.highscore_sig
+                    or time.monotonic() - z.tages_pruef_ts >= TAGES_PRUEF_SEK):
+                z.tages_pruef_ts = time.monotonic()
+                try:
+                    tagesdaten_auffrischen(z, heute_iso)
+                except Exception:
+                    pass
+                with z.lock:
+                    z.highscore_sig = sum(z.gedruckt_heute_pv.values())
         with z.lock:
             gedruckt_pv = dict(z.gedruckt_heute_pv)
             offen_pv = dict(z.offen_pv)
@@ -2765,19 +2964,26 @@ def starte_cockpit():
         offen = offene_auftraege(z)
         unzuordenbar = post_unzuordenbar_liste(z)
         offen_gesamt = sum(len(v) for v in offen.values())
+        ohne = ohne_label_liste(z) if not z.offline else {}
+        ohne_gesamt = sum(len(v) for v in ohne.values())
         for v, w in kacheln.items():
             gedr = gedruckt_pv.get(v, 0)        # heute gedruckte Labels (persistent)
-            off = offen_pv.get(v, 0)            # noch offene Labels im Ordner
+            ohne_v = ohne.get(v, [])            # heute exportiert, aber kein Label da
+            off = offen_pv.get(v, 0) + len(ohne_v)   # offene Labels im Ordner + Bestellungen ohne Label
             ges = gedr + off                    # heutige Gesamtzahl je Versender
             txt, rot = countdown_text(deadline_von(v), off)
             w["count"].configure(text=txt, fg=(ROT if rot else FG))
             fertig_v = (ges > 0 and off == 0)   # alles dieses Versenders gedruckt
             akz = GRUEN if fertig_v else w["akzent"]
             zeichne_kreis(w["canvas"], gedr, ges, akz, fertig_v)
-            w["prozent"].configure(text=f"{gedr} gedruckt / {ges} gesamt")
+            w["prozent"].configure(text=f"{gedr} gedruckt / {ges} gesamt"
+                                   + (f" · {len(ohne_v)} OHNE LABEL" if ohne_v else ""))
             eintraege = offen.get(v, [])
             w["liste"].configure(state="normal")
             w["liste"].delete("1.0", "end")
+            w["liste"].tag_configure("ohne", foreground=ROT)
+            for nr in ohne_v:
+                w["liste"].insert("end", f"{nr}  OHNE LABEL - Portal pruefen\n", "ohne")
             if eintraege:
                 for nr, emp in eintraege:
                     p = fortschritt.get(nr)
@@ -2789,7 +2995,7 @@ def starte_cockpit():
                     else:
                         extra = ""
                     w["liste"].insert("end", f"{nr}  {emp}{extra}\n")
-            else:
+            elif not ohne_v:
                 w["liste"].insert("end", "  (nichts offen)\n")
             w["liste"].configure(state="disabled")
             if w["warn"] is not None:
@@ -2801,13 +3007,15 @@ def starte_cockpit():
                 else:
                     w["warn"].configure(text="")
         # ---- Tagesmenge (Summe ueber alle Versender) + Tagesrekord ----
-        heute_summe = sum(gedruckt_pv.values())
-        tagesmenge_lbl.configure(text=f"Heute gesamt: {heute_summe}")
-        # Tagesrekord nur neu berechnen, wenn heute etwas dazukam
-        if heute_summe != z.highscore_sig:
-            z.highscore_sig = heute_summe
-            highscore_lbl.configure(text=highscore_text(STATISTIK_DATEI))
-        fertig = (offen_gesamt == 0 and not unzuordenbar and not z.offline)
+        heute_summe = sum(gedruckt_pv.values())     # Labels (Live-Spiegel)
+        # Kopfzeile: Bestellungen heute + Rekord aus DERSELBEN Lesung der statistik.csv (2026-12-14a)
+        with z.lock:
+            heute_best = len(z.gedruckt_heute_rnr)
+            rekord = z.rekord
+        tagesmenge_lbl.configure(
+            text=f"Heute gesamt: {heute_best} Bestellung{'' if heute_best == 1 else 'en'}")
+        highscore_lbl.configure(text=rekord_text(rekord[0], rekord[1], heute_iso))
+        fertig = (offen_gesamt == 0 and not unzuordenbar and not ohne_gesamt and not z.offline)
         flaechen = [root, kopf, unten, btns]
         transparente = ([uhr_lbl, datum_lbl, meld_lbl]
                         + list(kopf.winfo_children())
@@ -2825,6 +3033,9 @@ def starte_cockpit():
         elif fertig:
             txt = "Alles gedruckt" if sum(gedruckt_pv.values()) > 0 else "Bereit - nichts offen"
             status_lbl.configure(text=txt, fg="#A5D6A7", bg=neu_bg)
+        elif ohne_gesamt and offen_gesamt == 0:
+            status_lbl.configure(
+                text=f"{ohne_gesamt} Bestellung(en) OHNE LABEL", fg=ROT, bg=neu_bg)
         elif unzuordenbar and offen_gesamt == 0:
             status_lbl.configure(
                 text=f"{len(unzuordenbar)} Post-Label ohne Zuordnung", fg=ROT, bg=neu_bg)
@@ -2836,8 +3047,8 @@ def starte_cockpit():
             v_liste = []
             for v in kacheln:
                 gedr = gedruckt_pv.get(v, 0)
-                off = offen_pv.get(v, 0)
-                eintr = []
+                off = offen_pv.get(v, 0) + len(ohne.get(v, []))
+                eintr = [{"nr": nr, "info": "OHNE LABEL"} for nr in ohne.get(v, [])[:LIVE_MAX_LISTE]]
                 for nr, emp in offen.get(v, [])[:LIVE_MAX_LISTE]:
                     if nr in ean_offen:
                         info = f"EAN {ean_offen[nr][0]}/{ean_offen[nr][1]}"
@@ -2858,13 +3069,14 @@ def starte_cockpit():
                 live_status = "offline"
             elif fertig:
                 live_status = "fertig" if heute_summe > 0 else "bereit"
-            elif unzuordenbar and offen_gesamt == 0:
+            elif unzuordenbar and offen_gesamt == 0 and not ohne_gesamt:
                 live_status = "ohne_zuordnung"
             else:
                 live_status = "arbeit"
             live_veroeffentlichen({
                 "version": VERSION, "status": live_status,
-                "offen_gesamt": offen_gesamt, "heute_gesamt": heute_summe,
+                "offen_gesamt": offen_gesamt + ohne_gesamt, "heute_gesamt": heute_summe,
+                "ohne_label": ohne_gesamt,
                 "ohne_zuordnung": len(unzuordenbar),
                 "warnungen": list(warn_texte), "mengenliste": mtxt,
                 "mengenliste_ok": bool(ok), "versender": v_liste,

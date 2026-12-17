@@ -70,7 +70,11 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-03d"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-17a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+# 2026-12-17a: Sammeldruck-Block kompakter (Matthias): PLZ-Spalte entfaellt, Bestellungen in ZWEI Spaltenpaaren
+#   (Rechnung | Empfaenger | Rechnung | Empfaenger), zeilenweise von links nach rechts befuellt - so bleibt die
+#   Reihenfolge auch ueber einen Seitenumbruch eindeutig. Halbiert die Hoehe grosser Gruppen (14.12.: SAM-8 mit
+#   155 Bestellungen).
 # 2026-11-24b: Abstand zwischen den Auftragsrahmen 12 -> 24 pt (Matthias: "noch etwas mehr").
 # 2026-12-03d: Packuebersicht je Lagerort nach ARTIKELNUMMER sortiert statt nach Rechnungsnummer (Matthias: real
 #   1717368 Petroleum / 1717369 Trennscheibe TS-G125x1/100 / 1717371 Petroleum lagen auseinander). Schluessel = die
@@ -2100,23 +2104,27 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         hint = Paragraph(
             f"<para align='center'>Barcode <b>{g['code']}</b> scannen &rarr; "
             f"alle {n} Versandlabel auf einmal drucken</para>", st_sam_hint)
-        c_rnr, c_plz = 90, 60
-        c_emp = SEITE - c_rnr - c_plz
+        # 2026-12-17a: ohne PLZ, zwei Spaltenpaare Rechnung/Empfaenger nebeneinander (zeilenweise befuellt).
+        c_rnr = 52
+        c_emp = (SEITE - 2 * c_rnr) / 2
         # Reihenfolge im Rahmen: Titel -> Deckblatt (Barcode) -> Hinweis ->
         # dann erst die Auftragsliste. (Deckblatt VOR den Auftraegen.)
-        data = [[titel, "", ""],
-                [bc, "", ""],
-                [hint, "", ""],
-                [Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k),
-                 Paragraph("<b>PLZ</b>", st_cell_k)]]
-        kopf_rows = 4                 # Titel, Barcode, Hinweis, Tabellenkopf
-        for r in gruppe_rechnungen:
-            data.append([Paragraph(r["rnr"], st_cell_k), Paragraph(r["name"], st_cell_k),
-                         Paragraph(r["plz"], st_cell_k)])
+        kopf = [Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k)]
+        data = [[titel, "", "", ""],
+                [bc, "", "", ""],
+                [hint, "", "", ""],
+                kopf + ([Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k)]
+                        if n > 1 else ["", ""])]
+        for i in range(0, n, 2):
+            zeile = []
+            for r in gruppe_rechnungen[i:i + 2]:
+                zeile += [Paragraph(r["rnr"], st_cell_k), Paragraph(r["name"], st_cell_k)]
+            data.append(zeile + [""] * (4 - len(zeile)))
         # Geht die Gruppe ueber einen Seitenumbruch, wiederholt die Folgeseite nur Titel (Zeile 0) und
         # Spaltenkopf (Zeile 3) - NICHT Barcode/Hinweis, sonst steht der Sammel-Barcode doppelt (2026-12-01a).
-        t = Table(data, colWidths=[c_rnr, c_emp, c_plz], repeatRows=(0, 3))
+        t = Table(data, colWidths=[c_rnr, c_emp, c_rnr, c_emp], repeatRows=(0, 3))
         t.setStyle(TableStyle([
+            ("LINEBEFORE", (2, 3), (2, -1), 0.5, colors.HexColor("#BBBBBB")),   # Trenner zwischen den Spaltenpaaren
             ("BOX", (0, 0), (-1, -1), 1.1, colors.HexColor("#444444"), None, (3, 2)),
             ("SPAN", (0, 0), (-1, 0)),                 # Titel
             ("SPAN", (0, 1), (-1, 1)),                 # Barcode (Deckblatt)

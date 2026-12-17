@@ -70,7 +70,9 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-17a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-17b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+# 2026-12-17b: Sammeldruck-Liste in DREI Spaltenpaaren (SAMMEL_SPALTEN) mit kleinerer Schrift 6,5 pt und engerem
+#   Seitenabstand der Zellen (Matthias: "mit kleinerer Schrift auch 3 Spalten"). Titel/Barcode/Hinweis unveraendert.
 # 2026-12-17a: Sammeldruck-Block kompakter (Matthias): PLZ-Spalte entfaellt, Bestellungen in ZWEI Spaltenpaaren
 #   (Rechnung | Empfaenger | Rechnung | Empfaenger), zeilenweise von links nach rechts befuellt - so bleibt die
 #   Reihenfolge auch ueber einen Seitenumbruch eindeutig. Halbiert die Hoehe grosser Gruppen (14.12.: SAM-8 mit
@@ -889,6 +891,9 @@ def auftrag_kategorie(r):
         if k in kats:
             return k
     return "Allgemein"
+
+
+SAMMEL_SPALTEN = 3    # Spaltenpaare (Rechnung | Empfaenger) im Sammeldruck-Block der Pickliste (2026-12-17b)
 
 
 def finde_sammelgruppen(rechnungen, min_anzahl=SAMMEL_MIN):
@@ -1859,6 +1864,7 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     st_titel_k = ParagraphStyle("titel_k", parent=styles["Title"], fontSize=12, leading=14, spaceAfter=2)
     st_cell_k = ParagraphStyle("cell_k", parent=styles["Normal"], fontSize=7.5, leading=9)
     st_sam_titel = ParagraphStyle("sam_titel", parent=styles["Normal"], fontSize=8.5, leading=10.5)
+    st_sam_zeile = ParagraphStyle("sam_zeile", parent=styles["Normal"], fontSize=6.5, leading=7.8)   # 2026-12-17b
     st_sam_hint = ParagraphStyle("sam_hint", parent=styles["Normal"], fontSize=7, leading=8.5, textColor=colors.grey)
     st_klein = ParagraphStyle("klein", parent=styles["Normal"], fontSize=8,
                               textColor=colors.grey)
@@ -2104,27 +2110,31 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
         hint = Paragraph(
             f"<para align='center'>Barcode <b>{g['code']}</b> scannen &rarr; "
             f"alle {n} Versandlabel auf einmal drucken</para>", st_sam_hint)
-        # 2026-12-17a: ohne PLZ, zwei Spaltenpaare Rechnung/Empfaenger nebeneinander (zeilenweise befuellt).
-        c_rnr = 52
-        c_emp = (SEITE - 2 * c_rnr) / 2
+        # 2026-12-17a/b: ohne PLZ, SAMMEL_SPALTEN Spaltenpaare Rechnung/Empfaenger nebeneinander
+        # (zeilenweise links->rechts befuellt), Schrift 6,5 pt.
+        sp = SAMMEL_SPALTEN
+        nc = 2 * sp
+        c_rnr = 40
+        c_emp = (SEITE - sp * c_rnr) / sp
         # Reihenfolge im Rahmen: Titel -> Deckblatt (Barcode) -> Hinweis ->
         # dann erst die Auftragsliste. (Deckblatt VOR den Auftraegen.)
-        kopf = [Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k)]
-        data = [[titel, "", "", ""],
-                [bc, "", "", ""],
-                [hint, "", "", ""],
-                kopf + ([Paragraph("<b>Rechnung</b>", st_cell_k), Paragraph("<b>Empfänger</b>", st_cell_k)]
-                        if n > 1 else ["", ""])]
-        for i in range(0, n, 2):
+        kopf = []
+        for k in range(sp):
+            kopf += ([Paragraph("<b>Rechnung</b>", st_sam_zeile), Paragraph("<b>Empfänger</b>", st_sam_zeile)]
+                     if k < n else ["", ""])
+        leer = [""] * (nc - 1)
+        data = [[titel] + leer, [bc] + leer, [hint] + leer, kopf]
+        for i in range(0, n, sp):
             zeile = []
-            for r in gruppe_rechnungen[i:i + 2]:
-                zeile += [Paragraph(r["rnr"], st_cell_k), Paragraph(r["name"], st_cell_k)]
-            data.append(zeile + [""] * (4 - len(zeile)))
+            for r in gruppe_rechnungen[i:i + sp]:
+                zeile += [Paragraph(r["rnr"], st_sam_zeile), Paragraph(r["name"], st_sam_zeile)]
+            data.append(zeile + [""] * (nc - len(zeile)))
         # Geht die Gruppe ueber einen Seitenumbruch, wiederholt die Folgeseite nur Titel (Zeile 0) und
         # Spaltenkopf (Zeile 3) - NICHT Barcode/Hinweis, sonst steht der Sammel-Barcode doppelt (2026-12-01a).
-        t = Table(data, colWidths=[c_rnr, c_emp, c_rnr, c_emp], repeatRows=(0, 3))
-        t.setStyle(TableStyle([
-            ("LINEBEFORE", (2, 3), (2, -1), 0.5, colors.HexColor("#BBBBBB")),   # Trenner zwischen den Spaltenpaaren
+        t = Table(data, colWidths=[c_rnr, c_emp] * sp, repeatRows=(0, 3))
+        trenner = [("LINEBEFORE", (2 * k, 3), (2 * k, -1), 0.5, colors.HexColor("#BBBBBB"))
+                   for k in range(1, sp)]                                    # zwischen den Spaltenpaaren
+        t.setStyle(TableStyle(trenner + [
             ("BOX", (0, 0), (-1, -1), 1.1, colors.HexColor("#444444"), None, (3, 2)),
             ("SPAN", (0, 0), (-1, 0)),                 # Titel
             ("SPAN", (0, 1), (-1, 1)),                 # Barcode (Deckblatt)
@@ -2138,6 +2148,8 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
             ("BOTTOMPADDING", (0, 2), (-1, -1), 1),
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("LEFTPADDING", (0, 3), (-1, -1), 4),      # Auftragszeilen: schmalere Raender (2026-12-17b)
+            ("RIGHTPADDING", (0, 3), (-1, -1), 2),
         ]))
         # Eine Sammeldruck-Gruppe nie ueber einen Seitenumbruch trennen.
         # Abstand wie zwischen den Auftragsrahmen (24 pt) - am Table selbst, KeepTogether reicht nur den

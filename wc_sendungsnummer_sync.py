@@ -15,7 +15,8 @@ ABLAUF
 1. Eingangsordner einlesen (Standard: C:\\Scripts\\Sendungsnummern_WC):
    - wc_bestellnummern.csv  (von packliste.py erzeugt)
        Rechnungsnummer -> WooCommerce-Bestellnummer  (nur Onlineshop-Rechnungen)
-   - DHL-VLS*.csv            ISO-8859-1 ; "Empfaengerreferenz" -> Rg-Nr,
+   - DHL-VLS*.csv            ISO-8859-1 ; "Empfaengerreferenz" -> Rg-Nr (leer: "Kostenstelle",
+                                          dann "Sendungsreferenz" - Packstation/Postfiliale),
                                           "Sendungsnummer"     -> Tracking
    - *_Sendungsnummern.csv   ISO-8859-1 ; "REFERENZ"           -> Rg-Nr,
                                           "SENDUNGSNUMMKER"    -> Tracking (Dt. Post)
@@ -128,7 +129,14 @@ CARRIERS = [
         # deshalb ohne Sendungsnummer). Nur ueber den Kopfnamen, KEIN fester
         # Fallback-Index (eine falsch getroffene Spalte waere gefaehrlicher als
         # eine uebersprungene Zeile).
-        "ref2_spalten": ["Kostenstelle"],
+        # Dritte Quelle "Sendungsreferenz" (Sp. 1): Bei Packstation/Postfiliale
+        # (Kleinpaket 62KP wie V01PAK) laesst DHL Empfaengerreferenz UND
+        # Kostenstelle leer, die Rechnungsnummer steht nur noch in der
+        # Sendungsreferenz - real 2026-12 an Rg 1719156 (Bestellung 26300,
+        # Packstation) und 1720043 (26323, Postfiliale), beide blieben ohne
+        # Sendungsnummer im Shop. carrier_export schreibt die Rechnungsnummer
+        # in alle drei Felder. Reihenfolge = Prioritaet, nur per Kopfname.
+        "ref2_spalten": ["Kostenstelle", "Sendungsreferenz"],
         "track_spalten": ["Sendungsnummer"],
         "ref_fallback_idx": 23,
         "track_fallback_idx": 105,
@@ -267,11 +275,15 @@ def lies_carrier_csv(pfad, carrier, log):
         return [], False
     log("  %s [%s]: Rg-Nr via %s, Tracking via %s, %d Datenzeile(n)"
         % (os.path.basename(pfad), carrier["name"], ref_m, trk_m, len(rows) - 1))
-    ref2_i = None
-    if carrier.get("ref2_spalten"):
-        ref2_i, _ = _finde_spalte(header, carrier["ref2_spalten"], -1)  # nur per Kopfname
+    # Ersatzquellen fuer die Rechnungsnummer, jede einzeln und nur per Kopfname
+    ersatz = []
+    for name in carrier.get("ref2_spalten") or []:
+        i, _ = _finde_spalte(header, [name], -1)
+        if i is not None and i != ref_i:
+            ersatz.append((name, i))
     out = []
-    ueber_ref2 = 0
+    ueber_ersatz = {}
+    ohne_rg = 0
     for r in rows[1:]:
         if len(r) <= max(ref_i, trk_i):
             continue
@@ -281,17 +293,25 @@ def lies_carrier_csv(pfad, carrier, log):
             continue
         # Rechnungsnummern sind bei Gasecenter reine Ziffern (7-stellig, 170xxxx).
         # Ist die Hauptspalte leer/ungueltig, die zweite Quelle (Kostenstelle) nehmen.
-        if not ref.isdigit() and ref2_i is not None and len(r) > ref2_i:
-            ref2 = r[ref2_i].strip()
-            if ref2.isdigit():
-                ref = ref2
-                ueber_ref2 += 1
+        # Ist die Hauptspalte leer/ungueltig, die Ersatzquellen der Reihe nach nehmen.
         if not ref.isdigit():
+            for name, i in ersatz:
+                wert = r[i].strip() if len(r) > i else ""
+                if wert.isdigit():
+                    ref = wert
+                    ueber_ersatz[name] = ueber_ersatz.get(name, 0) + 1
+                    break
+        if not ref.isdigit():
+            ohne_rg += 1
             continue
         out.append((ref, trk))
-    if ueber_ref2:
-        log("    davon %d Zeile(n) nur ueber '%s' (Empfaengerreferenz leer)"
-            % (ueber_ref2, carrier["ref2_spalten"][0]))
+    for name, n in ueber_ersatz.items():
+        log("    davon %d Zeile(n) nur ueber '%s' (Empfaengerreferenz leer)" % (n, name))
+    if ohne_rg:
+        # Nicht mehr still verwerfen: eine Sendung ohne erkennbare Rechnungsnummer
+        # kann eine Shop-Bestellung sein, die sonst nie eine Sendungsnummer bekommt.
+        log("    HINWEIS: %d Zeile(n) mit Sendungsnummer, aber ohne erkennbare Rechnungsnummer - "
+            "uebersprungen" % ohne_rg)
     return out, True
 
 

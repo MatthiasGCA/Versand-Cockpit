@@ -51,7 +51,9 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-VERSION = "2026-11-05a"
+VERSION = "2026-12-23a"
+# 2026-12-23a: Upload nur noch an eine https://-Adresse (Projektpruefung) - sonst ginge das Upload-Token
+#   unverschluesselt durchs Netz. Andere Adresse in der Konfig -> Fehler, nichts gesendet.
 BASIS = os.path.dirname(os.path.abspath(__file__))
 STANDARD = {
     "url": "https://www.gasecenter-onlineshop.de/vs-ingest.php",
@@ -376,6 +378,8 @@ def kopie_ablegen(roh, ordner, lg):
 
 
 def hochladen(roh, url, token):
+    if not str(url).lower().startswith("https://"):
+        raise OSError("Upload-Adresse ist kein https:// - Token wird nicht unverschluesselt gesendet (%s)" % url)
     req = urllib.request.Request(url + ("&" if "?" in url else "?") + "ziel=artikel", data=roh, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8",
                                           "X-Upload-Token": token})

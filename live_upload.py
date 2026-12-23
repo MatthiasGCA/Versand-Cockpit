@@ -38,7 +38,9 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-VERSION = "2026-11-04a"
+VERSION = "2026-12-23a"
+# 2026-12-23a: Upload nur noch an eine https://-Adresse (Projektpruefung) - sonst ginge das Upload-Token
+#   unverschluesselt durchs Netz. Andere Adresse in der Konfig -> Fehler im Log, nichts gesendet.
 BASIS = os.path.dirname(os.path.abspath(__file__))
 STANDARD = {
     "url": "https://www.gasecenter-onlineshop.de/vs-ingest.php",
@@ -93,6 +95,8 @@ def log(text, pfad):
 
 
 def hochladen(roh, url, token):
+    if not str(url).lower().startswith("https://"):
+        raise OSError("Upload-Adresse ist kein https:// - Token wird nicht unverschluesselt gesendet (%s)" % url)
     ziel = url + ("&" if "?" in url else "?") + "ziel=live"
     req = urllib.request.Request(ziel, data=roh, method="POST", headers={
         "Content-Type": "application/json; charset=utf-8", "X-Upload-Token": token,

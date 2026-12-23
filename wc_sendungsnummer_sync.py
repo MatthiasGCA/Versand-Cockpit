@@ -99,6 +99,7 @@ import csv
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -303,7 +304,9 @@ def lies_carrier_csv(pfad, carrier, log):
         if not ref.isdigit():
             for name, i in ersatz:
                 wert = r[i].strip() if len(r) > i else ""
-                if wert.isdigit():
+                # Ersatzquellen nur mit plausibler Rechnungsnummer (7-stellig, beginnt mit 1 - Projektpruefung
+                # 2026-12-23): Kostenstelle/Sendungsreferenz koennten sonst z.B. eine Postnummer liefern.
+                if re.fullmatch(r"1\d{6}", wert):
                     ref = wert
                     ueber_ersatz[name] = ueber_ersatz.get(name, 0) + 1
                     break

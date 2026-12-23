@@ -51,7 +51,13 @@ try:
 except Exception:
     _HAS_REPORTLAB = False
 # ============================ KONFIGURATION ============================
-VERSION = "2026-12-23a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+VERSION = "2026-12-23b"          # im Fenstertitel sichtbar -> Deployment pruefbar
+# 2026-12-23b: Nachlauf-Sperre gegen die Rueckfrage "erneut drucken?" - wer bei einer Mehrfach-Scan-Bestellung
+#   einfach weiterscannt, bis das Label kommt, scannte nach dem Druck noch 1-3x zu viel und bekam jedes Mal die
+#   Rueckfrage. Jetzt: Scan derselben Rechnung innerhalb NACHLAUF_SEK nach dem Druck (oder nach dem letzten
+#   ignorierten Scan - gleitend) -> ruhig ignoriert, gruener Hinweis "schon gedruckt", KEINE Rueckfrage, kein
+#   Druck. Erst nach einer Pause von NACHLAUF_SEK fragt ein Scan wie bisher nach einem bewussten Nachdruck.
+#   Gilt auch nach EAN-, Sammel- und Nachdruck und fuer Drucke der anderen Station (Zeit aus dem Druck-Log).
 # 2026-12-23a: Eingebauter Selbsttest "py scan_druck.py selftest" (Projektpruefung 23.12.) - prueft ohne Netz und ohne
 #   Drucker in einem Temp-Ordner: Tagesstatistik/Rekord, Export-Abgleich "OHNE LABEL" inkl. Quittung, Scan einer
 #   Rechnung ohne Label, Sammeldruck mit/ohne fehlende Labels (Drucker-Attrappe), Countdown, Packplatz-Praefix.
@@ -375,6 +381,9 @@ MAX_SCANS = 5                     # nie mehr als so viele Scans verlangen (Decke
 # dass jemand denselben Barcode in Sekundenbruchteilen mehrfach "durchrattert",
 # um die Sicherung zu umgehen. 0 = aus. Empfehlung bei Missbrauch: 500-800.
 MIN_SCAN_ABSTAND_MS = 0
+# Nachlauf-Sperre (2026-12-23b): so viele Sekunden nach dem Druck (gleitend ab dem letzten zusaetzlichen Scan)
+# wird ein weiterer Scan derselben Rechnung ohne Rueckfrage ignoriert. 0 = aus (alte Rueckfrage sofort).
+NACHLAUF_SEK = 20
 # Strenger Modus: Wenn zu einer Bestellung KEINE Mengeninfo vorliegt (Rechnung
 # fehlt in mengen_zuordnung.csv / CSV nicht da), dann NICHT drucken, sondern
 # warnen. Verhindert, dass mehrteilige Bestellungen unbemerkt durchrutschen, weil
@@ -599,6 +608,7 @@ class Zustand:
         # (Sitzungs-Speicher; nach Neustart leer, nach Druck/Reset entfernt).
         self.scan_fortschritt = {}
         self.letzter_scan_ts = {}        # Rechnungsnummer -> monotone Zeit des letzten Zaehl-Scans
+        self.nachlauf_ts = {}            # Rechnungsnummer -> monotone Zeit Nachdruck/ignorierter Scan (Nachlauf-Sperre)
         # EAN-Verifikation: Station(-Praefix) -> offener Verifikations-Kontext einer
         # Bestellung {rn, treffer, versender, station, soll, ist, rest:{ean:offen},
         # namen:{ean:bez}, eans_all:set}. Sitzungs-Speicher; nach Druck/Reset leer.
@@ -2267,6 +2277,23 @@ def verarbeite_scan(z, eingabe, ordner, erneut_callback=None):
     pakete = len(treffer)
     bereits = rn in z.gedruckt
     if bereits:
+        # Nachlauf-Sperre: gerade erst gedruckt -> zusaetzlicher Scan, kein Nachdruckwunsch
+        if NACHLAUF_SEK > 0:
+            jetzt_m = time.monotonic()
+            with z.lock:
+                alter = []
+                if rn in z.nachlauf_ts:
+                    alter.append(jetzt_m - z.nachlauf_ts[rn])
+                try:
+                    alter.append((datetime.now() - datetime.strptime(
+                        str(z.gedruckt[rn])[:19], "%Y-%m-%d %H:%M:%S")).total_seconds())
+                except (ValueError, KeyError):
+                    pass
+                if any(0 <= a < NACHLAUF_SEK for a in alter):
+                    z.nachlauf_ts[rn] = jetzt_m              # gleitend: Weiterscannen verlaengert
+                    return ("nachlauf",
+                            f"{_tag(station)}{versender} {rn} wurde gerade gedruckt - zusaetzlicher "
+                            f"Scan ignoriert", {"modus": "nachlauf", "rn": rn, "versender": versender})
         if erneut_callback is None or not erneut_callback(rn):
             return ("abbruch", f"{rn} bereits gedruckt - nicht erneut gedruckt", None)
         if not drucke(z, treffer, rn, station):      # Reprint zaehlt NICHT mit
@@ -2278,6 +2305,7 @@ def verarbeite_scan(z, eingabe, ordner, erneut_callback=None):
         with z.lock:
             z.scan_fortschritt.pop(rn, None)
             z.letzter_scan_ts.pop(rn, None)
+            z.nachlauf_ts[rn] = time.monotonic()            # auch nach dem Nachdruck keine Rueckfrage-Kette
             # Sobald bewusst erneut gedruckt wurde, ist der Fall geklaert ->
             # Verdacht-Markierung fuer diese Rechnungsnummer aufheben, damit die
             # Datei beim naechsten Ordner-Update wieder normal archiviert wird.
@@ -2774,6 +2802,14 @@ def starte_cockpit():
             warn_sub.configure(text=info.get("bez", ""))
             _platziere_overlay()
             _warn_timer["job"] = root.after(2000, verstecke_warnung)
+        elif info["modus"] == "nachlauf":  # gruen -> schon gedruckt, Scan ignoriert (keine Rueckfrage)
+            _zeichne_dreieck("#00E676")
+            warn_overlay.configure(highlightbackground="#00E676")
+            warn_titel.configure(text="SCHON GEDRUCKT", fg="#00E676")
+            warn_prog.configure(text="Label kommt – nicht weiter scannen", fg="#FFFFFF")
+            warn_sub.configure(text=f"Rechnung {rn} – zusätzlicher Scan ignoriert")
+            _platziere_overlay()
+            _warn_timer["job"] = root.after(2500, verstecke_warnung)
         else:                              # 'fertig' -> gruene Bestaetigung
             _zeichne_dreieck("#00E676")
             warn_overlay.configure(highlightbackground="#00E676")
@@ -2811,7 +2847,7 @@ def starte_cockpit():
             import traceback
             traceback.print_exc()
             status, meldung, info = "unbekannt", f"FEHLER bei Eingabe {eingabe!r}: {e}", None
-        farben = {"gedruckt": "#00E676", "erneut": "#FFD54F",
+        farben = {"gedruckt": "#00E676", "erneut": "#FFD54F", "nachlauf": "#00E676",
                   "unbekannt": ROT, "kurz": ROT, "abbruch": MUTED,
                   "archiviert": WARN_GELB,
                   "teil": WARN_GELB, "fehlt": ROT, "fehler": ROT, "ohne_label": ROT,
@@ -2822,8 +2858,8 @@ def starte_cockpit():
         if status in ("teil", "fehlt", "ean_start", "ean_teil", "ean_falsch",
                        "sam_ean_start", "sam_ean_falsch"):
             zeige_warnung(info)                         # gelb/blau/rot - bleibt stehen
-        elif status == "gedruckt" and info and info.get("modus") in (
-                "fertig", "ean_fertig", "sam_ean_fertig"):
+        elif (status == "gedruckt" and info and info.get("modus") in (
+                "fertig", "ean_fertig", "sam_ean_fertig")) or status == "nachlauf":
             zeige_warnung(info)                         # gruene Bestaetigung
         else:
             verstecke_warnung()
@@ -3226,6 +3262,23 @@ def selftest():
         finde_treffer = lambda z_, rn, o: [("p.pdf", 0, "DPD")]
         st, msg = drucke_sammel(Zustand(), "SAM-1", tmp)
         chk("Sammeldruck komplett gruen", st, "gedruckt")
+        # --- Nachlauf-Sperre (2026-12-23b) ---
+        gefragt = []
+        frage = lambda n: gefragt.append(n) or False
+        zn = Zustand()
+        zn.gedruckt["4000"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        st, msg, _ = verarbeite_scan(zn, "4000", tmp, frage)
+        chk("Nachlauf: Scan direkt nach Druck ignoriert", (st, gefragt), ("nachlauf", []))
+        zn.gedruckt["4001"] = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        st, msg, _ = verarbeite_scan(zn, "4001", tmp, frage)
+        chk("Nachlauf: alter Druck -> Rueckfrage", (st, gefragt), ("abbruch", ["4001"]))
+        zn.gedruckt["4000"] = zn.gedruckt["4001"]          # Druck alt, aber eben noch gescannt
+        zn.nachlauf_ts["4000"] = time.monotonic() - (NACHLAUF_SEK - 5)
+        st, msg, _ = verarbeite_scan(zn, "4000", tmp, frage)
+        chk("Nachlauf: gleitend verlaengert", (st, gefragt), ("nachlauf", ["4001"]))
+        zn.nachlauf_ts["4000"] = time.monotonic() - (NACHLAUF_SEK + 1)
+        st, msg, _ = verarbeite_scan(zn, "4000", tmp, frage)
+        chk("Nachlauf: nach Pause wieder Rueckfrage", (st, gefragt), ("abbruch", ["4001", "4000"]))
         chk("Rnr-Kurzliste", _rnr_kurz([str(i) for i in range(10)], 3), "0, 1, 2 +7 weitere")
         # --- Kleinigkeiten ---
         j = datetime(2026, 12, 14, 13, 0, 0)

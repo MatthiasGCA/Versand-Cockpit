@@ -40,7 +40,9 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "2026-11-16a"
+VERSION = "2026-12-23a"
+# 2026-12-23a: Rechnung darf "ist_shop" mitbringen (True/False) - dann ohne packliste-Import entschieden.
+#   Fuer rechnungsversand.py, das die Shop-Bestellung schon selbst erkannt hat. Ohne das Feld unveraendert.
 
 STANDARD_CONFIG = r"C:\Scripts\wc_auftragsimport_config.json"
 
@@ -58,6 +60,8 @@ _offline_bis = [0.0]
 
 
 def _ist_shop_rechnung(r):
+    if r.get("ist_shop") is not None:
+        return bool(r["ist_shop"])
     import packliste
     return packliste._ist_onlineshop_bestellung(r.get("kdnr"), r.get("email"))
 

@@ -41,7 +41,17 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, formataddr
 
-VERSION = "2026-12-08a"
+VERSION = "2026-12-23a"
+# 2026-12-23a: STORNO-PRUEFUNG vor dem Versand (Projektpruefung 23.12., Matthias: umsetzen). Bisher bekam der Kunde
+#   die Rechnung einer im Shop stornierten Bestellung trotzdem gemailt, wenn das PDF schon im Rechnungsordner lag.
+#   Jetzt wird jede Onlineshop-Rechnung (Kanal SHOP) vor dem Senden live im Shop geprueft - mit derselben Logik
+#   wie die Storno-Sperre der Pickliste (wc_storno.py, Statusdatei + GET /orders/<nr>):
+#     storniert/erstattet/unbezahlt/unbekannter Status -> "NICHT gesendet (storniert)" = offener Fall
+#     Shop nicht erreichbar                           -> "zurückgestellt", naechster Lauf prueft erneut
+#     Pruefung nicht moeglich (wc_storno.py/Konfig)   -> "NICHT gesendet" = offener Fall (fail-closed)
+#   Auch "Doch senden" aus dem Dashboard verweigert eine stornierte Bestellung. eBay/Amazon/sonstige: keine
+#   Shop-Bestellung, keine Pruefung. Konfig (optional): "storno_config" = Pfad zur wc_auftragsimport_config.json
+#   (Standard wie wc_storno: C:\Scripts\...), "storno_pruefung": false schaltet ab (nur fuer Tests gedacht).
 # 2026-12-08a: Von Hand bearbeitete Dateien (rechnungsversand_config.json, nie_senden.txt, Mail-Vorlage) werden mit
 #   "utf-8-sig" gelesen - speichert der Editor die Konfiguration mit BOM, brach der geplante Lauf bisher mit einem
 #   JSON-Fehler ab (nie_senden.txt war dank Ziffern-Suche schon unempfindlich, jetzt zusaetzlich abgesichert).
@@ -578,8 +588,42 @@ class EinzelInstanz:
                 pass
 
 
-def lauf(cfg, modus=None, jetzt=None, log=print):
-    """Ein kompletter Durchlauf. Rueckgabe: dict mit Zaehlern und Ergebnisliste."""
+def storno_pruefer(cfg):
+    """(pruefer, fehlertext) fuer die Storno-Pruefung der Shop-Rechnungen. (None, "") = ausdruecklich abgeschaltet
+    (cfg storno_pruefung: false), (None, text) = Pruefung nicht moeglich -> nicht senden."""
+    if cfg.get("storno_pruefung") is False:
+        return None, ""
+    try:
+        import wc_storno
+    except ImportError as e:
+        return None, "wc_storno.py fehlt neben rechnungsversand.py (%s)" % e
+    sp = wc_storno.StornoPruefung(cfg.get("storno_config") or None)
+    if not sp.verfuegbar:
+        return None, sp.fehler or "nicht eingerichtet"
+    return sp, ""
+
+
+def pruefe_storno(storno, rnr, shopnr, mail):
+    """Live-Storno-Pruefung EINER Shop-Rechnung. storno = (pruefer, fehlertext) aus storno_pruefer().
+    -> ("ok"|"aus"|"gesperrt"|"netz"|"fehlt", text)."""
+    pruefer, fehler = storno
+    if pruefer is None:
+        return ("aus", "") if not fehler else ("fehlt", fehler)
+    try:
+        g, ng = pruefer.pruefe([{"rnr": rnr, "kdnr": shopnr, "email": mail, "plz": "", "ist_shop": True}], live=True)
+    except Exception as e:                      # jeder unerwartete Fehler: nicht senden
+        return "fehlt", "Storno-Pruefung fehlgeschlagen: %s" % e
+    if rnr in g:
+        m = re.search(r"Shop-Bestellung (.+?) - NICHT", g[rnr])
+        return "gesperrt", ("Shop-Bestellung %s" % m.group(1)) if m else g[rnr]
+    if rnr in ng:
+        return "netz", ng[rnr]
+    return "ok", ""
+
+
+def lauf(cfg, modus=None, jetzt=None, log=print, storno=None):
+    """Ein kompletter Durchlauf. Rueckgabe: dict mit Zaehlern und Ergebnisliste.
+    storno: (pruefer, fehlertext) fuer Tests - sonst aus storno_pruefer(cfg), erst bei der ersten Shop-Rechnung."""
     jetzt = jetzt or datetime.now()
     modus = modus or cfg.get("modus", "bericht")
     if modus not in ("bericht", "entwurf", "senden"):
@@ -705,6 +749,24 @@ def lauf(cfg, modus=None, jetzt=None, log=print):
                          grund="Rechnungsdatum %s liegt %d Tage vor der Erstellung - zurückdatiert? Bitte prüfen "
                                "(\"Erledigt\" oder \"Trotzdem senden\")" % (zeile["rechnungsdatum"], rueck))
             continue
+        # Storno-Pruefung (2026-12-23a): Onlineshop-Bestellung live im Shop pruefen, bevor sie rausgeht
+        if kanal == KANAL_SHOP:
+            if storno is None:
+                storno = storno_pruefer(cfg)
+            art, txt = pruefe_storno(storno, rnr, fremdbeleg_fuer_mail(kanal, pack, rtext), empf)
+            if art == "gesperrt":
+                zeile.update(entscheidung="NICHT gesendet (storniert)",
+                             grund="%s - Rechnung NICHT versendet. Gutschrift prüfen, dann \"Erledigt\"" % txt)
+                continue
+            if art == "fehlt":
+                zeile.update(entscheidung="NICHT gesendet",
+                             grund="Storno-Prüfung nicht möglich (%s) - Shop-Rechnung sicherheitshalber nicht "
+                                   "versendet" % txt)
+                continue
+            if art == "netz":
+                zeile.update(entscheidung="zurückgestellt",
+                             grund="Shop für die Storno-Prüfung nicht erreichbar (%s) - nächster Lauf prüft erneut" % txt)
+                continue
         if gesendet + entworfen >= maxmails:
             zeile.update(entscheidung="zurückgestellt", grund="Höchstzahl Mails je Lauf (%d) erreicht - kommt im nächsten Lauf dran" % maxmails)
             continue
@@ -855,7 +917,7 @@ def pruefe_adresse(adresse):
     return ""
 
 
-def sende_einzeln(cfg, rnr, empfaenger):
+def sende_einzeln(cfg, rnr, empfaenger, storno=None):
     """'Doch senden' aus dem Dashboard: eine offene Rechnung an empfaenger schicken (mit Sperre, Protokoll, BCC und
     Testadresse wie im normalen Lauf). Rueckgabe (ok, text)."""
     aus = cfg["ausgabe_ordner"]
@@ -877,6 +939,14 @@ def sende_einzeln(cfg, rnr, empfaenger):
         if rechnungsnummer_aus_text(pdf_text(pdf)) != rnr:
             return False, "PDF enthält nicht die Rechnung %s" % rnr
         kanal = fall.get("kanal") if fall.get("kanal") in (KANAL_SHOP, KANAL_EBAY, KANAL_SONST) else ""
+        # Storno-Sperre auch beim "Doch senden" (2026-12-23a): nur eine im Shop STORNIERTE Bestellung wird verweigert,
+        # ein nicht erreichbarer Shop haelt die bewusste Einzelentscheidung nicht auf.
+        shopnr = (fall.get("fremdbeleg") or "").strip()
+        if kanal == KANAL_SHOP and re.fullmatch(r"\d{4,6}", shopnr):
+            art, txt = pruefe_storno(storno if storno is not None else storno_pruefer(cfg), rnr, shopnr,
+                                     empfaenger.strip())
+            if art == "gesperrt":
+                return False, "%s - Rechnung wird nicht versendet" % txt
         test_an = (cfg.get("test_empfaenger") or "").strip()
         msg = baue_mail(cfg, rnr, test_an or empfaenger.strip(), pdf, kanal, fall.get("fremdbeleg", ""),
                         fall.get("rechnungsdatum", ""))
@@ -1232,7 +1302,7 @@ def _selftest():
         cfg = {"modus": "bericht", "rechnungen_ordner": rd, "packlisten_ordner": [pd_], "ausgabe_ordner": aus,
                "ab_rechnungsnummer": 1710000, "absender": "rechnung@example.org", "absender_name": "Test",
                "smtp": {"host": "127.0.0.1", "port": srv.server_address[1], "sicherheit": "none"},
-               "pause_sekunden": 0}
+               "pause_sekunden": 0, "storno_pruefung": False}
         # ohne Startnummer -> Abbruch
         try:
             lauf(dict(cfg, ab_rechnungsnummer=0))
@@ -1251,6 +1321,51 @@ def _selftest():
         check("Bericht: Gutschrift ignoriert", "1110001" in je, False)
         check("Bericht: internes Formular (Lagerort) blockiert", je["1710020"]["entscheidung"], "NICHT gesendet")
         check("Bericht: nichts gesendet", len(gefangen), 0)
+        # --- Storno-Pruefung (2026-12-23a) mit Attrappe statt Shop ---
+        class _FakeStorno:
+            def __init__(self, gesperrt=(), netz=()):
+                self.g, self.n, self.aufrufe = set(gesperrt), set(netz), []
+            def pruefe(self, rechnungen, live=True):
+                r = rechnungen[0]
+                self.aufrufe.append((r["rnr"], r["kdnr"], r["email"], r.get("ist_shop"), live))
+                if r["kdnr"] in self.g:
+                    return {r["rnr"]: "STORNIERT: Shop-Bestellung %s im Shop storniert - NICHT versenden! x" % r["kdnr"]}, {}
+                if r["kdnr"] in self.n:
+                    return {}, {r["rnr"]: "Shop nicht erreichbar (timeout)"}
+                return {}, {}
+        fs = _FakeStorno(gesperrt={"25623"})
+        res = lauf(cfg, "bericht", storno=(fs, ""))
+        je = {z["rnr"]: z for z in res["ergebnisse"]}
+        check("Storno: Shop-Rechnung gesperrt", je["1710010"]["entscheidung"], "NICHT gesendet (storniert)")
+        check("Storno: Grund nennt Bestellung", "Shop-Bestellung 25623 im Shop storniert" in je["1710010"]["grund"], True)
+        check("Storno: gesperrt ist offener Fall", ist_problemfall(je["1710010"]["entscheidung"]), True)
+        check("Storno: eBay nicht geprueft, wuerde senden", je["1710011"]["entscheidung"], "würde senden")
+        check("Storno: nur Shop-Rechnungen abgefragt, mit Shop-Nr/Mail/ist_shop/live",
+              sorted(fs.aufrufe), [("1710010", "25623", "kunde@example.org", True, True),
+                                   ("1710016", "25623", "kunde@example.org", True, True)])
+        res = lauf(cfg, "bericht", storno=(_FakeStorno(netz={"25623"}), ""))
+        je = {z["rnr"]: z for z in res["ergebnisse"]}
+        check("Storno: Shop nicht erreichbar -> zurueckgestellt", je["1710010"]["entscheidung"], "zurückgestellt")
+        check("Storno: zurueckgestellt ist kein offener Fall", ist_problemfall(je["1710010"]["entscheidung"]), False)
+        res = lauf(cfg, "bericht", storno=(None, "Konfig fehlt"))
+        je = {z["rnr"]: z for z in res["ergebnisse"]}
+        check("Storno: Pruefung unmoeglich -> nicht senden (fail-closed)",
+              (je["1710010"]["entscheidung"], "Konfig fehlt" in je["1710010"]["grund"]), ("NICHT gesendet", True))
+        check("Storno: eBay laeuft trotz fehlender Pruefung", je["1710011"]["entscheidung"], "würde senden")
+        res = lauf(cfg, "bericht", storno=(_FakeStorno(), ""))
+        check("Storno: alles frei -> wuerde senden",
+              {z["rnr"]: z["entscheidung"] for z in res["ergebnisse"]}["1710010"], "würde senden")
+        check("Storno: storno_pruefer aus", storno_pruefer({"storno_pruefung": False}), (None, ""))
+        _sp, _ft = storno_pruefer({"storno_config": os.path.join(aus, "gibtsnicht.json")})
+        check("Storno: storno_pruefer ohne Konfig -> Fehlertext", (_sp is None, bool(_ft)), (True, True))
+        check("Storno: pruefe_storno Ausnahme -> fehlt",
+              pruefe_storno((type("X", (), {"pruefe": lambda s, *a, **k: 1 / 0})(), ""), "1", "25623", "a@b.de")[0], "fehlt")
+        # "Doch senden" einer stornierten Shop-Bestellung wird verweigert
+        speichere_offen(aus, {"1710010": {"rnr": "1710010", "pdf": je["1710010"]["pfad"], "kanal": KANAL_SHOP,
+                                          "fremdbeleg": "25623"}})
+        _ok, _txt = sende_einzeln(cfg, "1710010", "kunde@example.org", storno=(_FakeStorno(gesperrt={"25623"}), ""))
+        check("Storno: Doch senden verweigert", (_ok, "storniert" in _txt, len(gefangen)), (False, True, 0))
+        speichere_offen(aus, {})
         res = lauf(cfg, "entwurf")
         check("Entwurf: 3 .eml", sorted(os.path.basename(p) for p in glob.glob(os.path.join(aus, "Entwuerfe", "*", "*.eml"))),
               ["Rechnung_1710010_SHOP.eml", "Rechnung_1710011_EBAY.eml", "Rechnung_1710016_SHOP.eml"])

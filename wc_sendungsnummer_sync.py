@@ -177,11 +177,17 @@ def lade_konfig(pfad):
     if not os.path.exists(pfad):
         sys.exit("FEHLER: Konfigdatei nicht gefunden: %s\n"
                  "       Vorlage: wc_sync_config.example.json" % pfad)
-    with open(pfad, "r", encoding="utf-8") as f:
+    # 2026-12-23 (Projektpruefung): utf-8-sig, damit eine mit dem Windows-Editor gespeicherte Konfig
+    # (BOM am Anfang) nicht mehr am json.load scheitert; und https Pflicht wie im Auftragsimport -
+    # der Read/Write-Schluessel darf nie unverschluesselt uebertragen werden.
+    with open(pfad, "r", encoding="utf-8-sig") as f:
         cfg = json.load(f)
     for pflicht in ("base_url", "consumer_key", "consumer_secret"):
         if not cfg.get(pflicht):
             sys.exit("FEHLER: '%s' fehlt in %s" % (pflicht, pfad))
+    if not str(cfg["base_url"]).lower().startswith("https://"):
+        sys.exit("FEHLER: base_url muss mit https:// beginnen - der Schluessel darf nie "
+                 "unverschluesselt uebertragen werden.")
     cfg["base_url"] = cfg["base_url"].rstrip("/")
     cfg.setdefault("set_status_shipped", True)
     cfg.setdefault("archive_after_days", 14)

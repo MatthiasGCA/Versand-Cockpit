@@ -111,7 +111,10 @@ def lade_konfig(pfad):
     if not os.path.exists(pfad):
         sys.exit("FEHLER: Konfigdatei nicht gefunden: %s\n"
                  "       Vorlage: wc_auftragsimport_config.example.json" % pfad)
-    with open(pfad, "r", encoding="utf-8") as f:
+    # utf-8-sig (2026-12-23, Projektpruefung): mit dem Windows-Editor gespeichert beginnt die Datei mit
+    # einer BOM - json.load brach dann mit "Unexpected UTF-8 BOM" ab, der geplante Import lief nicht
+    # (derselbe Fehler wie beim Rechnungsversand am 2026-12-08). Ohne BOM unveraendert.
+    with open(pfad, "r", encoding="utf-8-sig") as f:
         cfg = json.load(f)
     for pflicht in ("base_url", "consumer_key", "consumer_secret"):
         if not cfg.get(pflicht):

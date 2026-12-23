@@ -25,6 +25,8 @@ Weitere Sicherungen: Pflicht-Startnummer `ab_rechnungsnummer` (keine alten Rechn
 Bestätigung wird **nie** blind wiederholt), Gutschriften/Storno/Duplikate/Auftragsbestätigungen werden ignoriert,
 Rechnungs-PDF mit internen Angaben (Lagerort/Kennung) wird nicht gesendet, bei jedem Fehler wird nicht gesendet.
 
+**Storno-Prüfung (seit 2026-12-23a):** Jede Onlineshop-Rechnung wird vor dem Senden live im Shop geprüft (dieselbe Prüfung wie die Storno-Sperre der Pickliste, `wc_storno.py` muss neben `rechnungsversand.py` liegen und liest `C:\Scripts\wc_auftragsimport_config.json`). Storniert/erstattet/wieder unbezahlt → **nicht senden**, offener Fall „NICHT gesendet (storniert)“ (Gutschrift prüfen, dann „Erledigt“). Shop nicht erreichbar → zurückgestellt, der nächste Lauf prüft erneut. Prüfung nicht möglich (Datei/Konfig fehlt) → Shop-Rechnungen werden nicht gesendet. „Doch senden“ verweigert eine stornierte Bestellung. eBay und sonstige Kunden sind nicht betroffen.
+
 ## Einrichten (Faktura-PC)
 1. Die Dateien `rechnungsversand.py`, `rechnungsmail_vorlage.html`, `Rechnungsversand_starten.bat` und `rechnungsversand_config.example.json` in den
    **Programmordner des Carrier-Dashboards** kopieren (dort, wo `carrier_dashboard.py` liegt) – dann erkennt das

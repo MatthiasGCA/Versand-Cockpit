@@ -51,7 +51,11 @@ try:
 except Exception:
     _HAS_REPORTLAB = False
 # ============================ KONFIGURATION ============================
-VERSION = "2026-12-14a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+VERSION = "2026-12-23a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+# 2026-12-23a: Eingebauter Selbsttest "py scan_druck.py selftest" (Projektpruefung 23.12.) - prueft ohne Netz und ohne
+#   Drucker in einem Temp-Ordner: Tagesstatistik/Rekord, Export-Abgleich "OHNE LABEL" inkl. Quittung, Scan einer
+#   Rechnung ohne Label, Sammeldruck mit/ohne fehlende Labels (Drucker-Attrappe), Countdown, Packplatz-Praefix.
+#   Keine Funktionsaenderung am Cockpit.
 # 2026-12-14a: (1) BESTELLUNGEN OHNE LABEL: Das Cockpit liest jetzt carrier_statistik.csv (Schritt 2 im Carrier-Dashboard)
 #   mit. Jede HEUTE als DHL/DPD exportierte Bestellung, zu der kein Label im Ordner liegt und die nicht gedruckt wurde,
 #   steht rot "OHNE LABEL" in der Versender-Kachel, zaehlt als offen (Countdown, Kreis, kein gruener Hintergrund, Live-
@@ -3132,9 +3136,120 @@ def starte_cockpit():
             root.after(200, root.destroy)
         root.after(1600, _shot)
     root.mainloop()
+def selftest():
+    """Selbsttest ohne Netz/Drucker (Temp-Ordner, alle Pfade umgebogen). True = alles OK."""
+    global STATISTIK_DATEI, CARRIER_STATISTIK_CSV, OHNE_LABEL_QUITTIERT, NACHTRAG_ORDNER, MIN_STELLEN
+    global finde_treffer, _drucke_pdf, _reader, deckblatt_seite, log_statistik, merke_gedruckt
+    fehler, n_ok = [], [0]
+
+    def chk(name, ist, soll):
+        if ist == soll:
+            n_ok[0] += 1
+        else:
+            fehler.append("%s: ist %r, soll %r" % (name, ist, soll))
+    tmp = tempfile.mkdtemp(prefix="scan_druck_selftest_")
+    alt = (STATISTIK_DATEI, CARRIER_STATISTIK_CSV, OHNE_LABEL_QUITTIERT, NACHTRAG_ORDNER, MIN_STELLEN,
+           finde_treffer, _drucke_pdf, _reader, deckblatt_seite, log_statistik, merke_gedruckt, dict(SAMMEL_LOOKUP))
+    try:
+        STATISTIK_DATEI = os.path.join(tmp, "statistik.csv")
+        CARRIER_STATISTIK_CSV = os.path.join(tmp, "carrier_statistik.csv")
+        OHNE_LABEL_QUITTIERT = os.path.join(tmp, "ohne_label_quittiert.txt")
+        NACHTRAG_ORDNER = os.path.join(tmp, "nachtrag")
+        MIN_STELLEN = 4
+        heute = "2026-12-14"
+        # --- Tagesstatistik + Rekord ---
+        with open(STATISTIK_DATEI, "w", encoding="utf-8") as f:
+            f.write("Datum;Versender;Rechnungsnummer;Pakete;Uhrzeit\n")
+            for i in range(5):
+                f.write("2026-08-03;DHL;9000%d;1;10:00:00\n" % i)
+            for i in range(3):
+                f.write("%s;DHL;100%d;2;10:00:00\n" % (heute, i))
+            f.write("%s;DPD;2000;1;10:00:00\n" % heute)
+        ts = tages_statistik(STATISTIK_DATEI, heute)
+        chk("Statistik: heute 4 Bestellungen", len(ts["rnr"]), 4)
+        chk("Statistik: Labels je Versender", dict(ts["pv"]), {"DHL": 6, "DPD": 1})
+        chk("Rekord: alter Tag", ts["rekord"], ("2026-08-03", 5))
+        chk("Rekord-Text alt", rekord_text(*ts["rekord"], heute), "★ TAGESREKORD\n5 Bestellungen · 03.08.2026")
+        with open(STATISTIK_DATEI, "a", encoding="utf-8") as f:
+            f.write("%s;DHL;1003;1;11:00:00\n" % heute)
+        ts = tages_statistik(STATISTIK_DATEI, heute)
+        chk("Rekord: Gleichstand -> neuerer Tag", ts["rekord"], (heute, 5))
+        chk("Rekord-Text heute", rekord_text(*ts["rekord"], heute), "★ NEUER TAGESREKORD\n5 Bestellungen · heute")
+        chk("Rekord-Text ohne Daten", "noch keiner" in rekord_text(None, 0, heute), True)
+        chk("Statistik: fehlende Datei", tages_statistik(os.path.join(tmp, "x.csv"), heute)["rnr"], set())
+        # --- Export-Abgleich OHNE LABEL ---
+        with open(CARRIER_STATISTIK_CSV, "w", encoding="utf-8-sig") as f:
+            f.write("Datum;Carrier;Gewicht;Land;Ausland;Rnr\n")
+            f.write("%s;DHL;1,0;DE;0;1000\n" % heute)       # gedruckt
+            f.write("%s;DPD;0,6;DE;0;3000\n" % heute)       # kein Label -> OHNE LABEL
+            f.write("%s;DHL;0,6;DE;0;3001\n" % heute)       # Label im Ordner
+            f.write("%s;Post Brief;0,1;DE;0;3002\n" % heute)  # Post: nie
+            f.write("%s;DPD;0,6;DE;0;3003\n" % heute)       # wird quittiert
+            f.write("2026-12-11;DPD;0,6;DE;0;3004\n")       # anderer Tag
+        chk("Export heute", lade_export_heute(CARRIER_STATISTIK_CSV, heute),
+            {"1000": "DHL", "3000": "DPD", "3001": "DHL", "3003": "DPD"})
+        z = Zustand()
+        z.index["3001"] = [("x.pdf", 0, "DHL")]
+        chk("Auffrischen liest", tagesdaten_auffrischen(z, heute), True)
+        chk("Auffrischen ohne Aenderung", tagesdaten_auffrischen(z, heute), False)
+        chk("Ohne Label", ohne_label_liste(z), {"DPD": ["3000", "3003"]})
+        quittiere_ohne_label(z, ["3003"])
+        z2 = Zustand()
+        z2.index["3001"] = [("x.pdf", 0, "DHL")]
+        tagesdaten_auffrischen(z2, heute)
+        chk("Quittung bleibt nach Neustart", ohne_label_liste(z2), {"DPD": ["3000"]})
+        st, msg, _ = verarbeite_scan(z2, "3000", tmp)
+        chk("Scan ohne Label", (st, "KEIN LABEL" in msg, "DPD" in msg), ("unbekannt", True, True))
+        st, msg, _ = verarbeite_scan(z2, "3999999", tmp)
+        chk("Scan unbekannt", msg, "Keine Sendung zu 3999999 gefunden")
+        # --- Sammeldruck mit Drucker-Attrappe ---
+        w = PdfWriter()
+        w.add_blank_page(283, 425)
+        b = io.BytesIO()
+        w.write(b)
+        b.seek(0)
+        rd = PdfReader(b)
+        SAMMEL_LOOKUP["SAM-1"] = {"art": "BP-TILL-2", "bez": "Test", "menge": 3, "rnr": ["1", "2", "3"],
+                                  "menge_je": "2 Stück", "ean": "", "lagerort": ""}
+        _drucke_pdf = lambda writer, dr, name: True
+        _reader = lambda z_, p: rd
+        deckblatt_seite = lambda *a, **k: rd.pages[0]
+        log_statistik = lambda *a, **k: None
+        merke_gedruckt = lambda *a, **k: None
+        finde_treffer = lambda z_, rn, o: [("p.pdf", 0, "DPD")] if rn != "2" else []
+        st, msg = drucke_sammel(Zustand(), "SAM-1", tmp)
+        chk("Sammeldruck mit fehlendem Label: rot + Nummer",
+            (st, "1 OHNE LABEL: 2" in msg, "2 Label gedruckt" in msg), ("ohne_label", True, True))
+        finde_treffer = lambda z_, rn, o: []
+        st, msg = drucke_sammel(Zustand(), "SAM-1", tmp)
+        chk("Sammeldruck ohne Labels", (st, "3 OHNE LABEL: 1, 2, 3" in msg), ("unbekannt", True))
+        finde_treffer = lambda z_, rn, o: [("p.pdf", 0, "DPD")]
+        st, msg = drucke_sammel(Zustand(), "SAM-1", tmp)
+        chk("Sammeldruck komplett gruen", st, "gedruckt")
+        chk("Rnr-Kurzliste", _rnr_kurz([str(i) for i in range(10)], 3), "0, 1, 2 +7 weitere")
+        # --- Kleinigkeiten ---
+        j = datetime(2026, 12, 14, 13, 0, 0)
+        chk("Countdown fertig", countdown_text("14:00", 0, j), ("fertig", False))
+        chk("Countdown laeuft", countdown_text("14:00", 3, j), ("01:00:00", False))
+        chk("Countdown ueberfaellig", countdown_text("12:00", 3, j), ("ueberfaellig", True))
+        chk("Countdown ohne Deadline", countdown_text(None, 3, j), ("-", False))
+        chk("Packplatz ohne Praefix", _zerlege_packplatz("1719231")[1], "1719231")
+    finally:
+        (STATISTIK_DATEI, CARRIER_STATISTIK_CSV, OHNE_LABEL_QUITTIERT, NACHTRAG_ORDNER, MIN_STELLEN,
+         finde_treffer, _drucke_pdf, _reader, deckblatt_seite, log_statistik, merke_gedruckt, sl) = alt
+        SAMMEL_LOOKUP.clear()
+        SAMMEL_LOOKUP.update(sl)
+        shutil.rmtree(tmp, ignore_errors=True)
+    if fehler:
+        print("SELBSTTEST FEHLGESCHLAGEN (%d von %d):" % (len(fehler), n_ok[0] + len(fehler)))
+        for f_ in fehler:
+            print("  -", f_)
+        return False
+    print("Selbsttest OK (%d Pruefungen)" % n_ok[0])
+    return True
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "selftest":
-        sys.exit(0)
+        sys.exit(0 if selftest() else 1)
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("notbetrieb", "--notbetrieb"):
         aktiviere_notbetrieb()
     # Diagnose:  py scan_druck.py mengentest [Rechnungsnummer]

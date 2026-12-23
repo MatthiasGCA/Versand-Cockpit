@@ -70,7 +70,10 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-17b"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-23a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+# 2026-12-23a: Eingebauter Selbsttest "py packliste.py selftest" (Projektpruefung 23.12.): Mengenlogik (Fach-Artikel,
+#   Packung, GESAMTMENGE), Sammelgruppen-Bildung und eine echte Test-Pickliste im Temp-Ordner (Sammeldruck ohne PLZ,
+#   drei Spaltenpaare, 155er-Gruppe passt mit Kommissionierliste auf eine Seite). Keine Funktionsaenderung.
 # 2026-12-17b: Sammeldruck-Liste in DREI Spaltenpaaren (SAMMEL_SPALTEN) mit kleinerer Schrift 6,5 pt und engerem
 #   Seitenabstand der Zellen (Matthias: "mit kleinerer Schrift auch 3 Spalten"). Titel/Barcode/Hinweis unveraendert.
 # 2026-12-17a: Sammeldruck-Block kompakter (Matthias): PLZ-Spalte entfaellt, Bestellungen in ZWEI Spaltenpaaren
@@ -2728,5 +2731,80 @@ def main(argv):
     return 0
 
 
+def selftest():
+    """Selbsttest ohne Netz (Test-Pickliste im Temp-Ordner). True = alles OK."""
+    import tempfile
+    import shutil
+    import pdfplumber
+    fehler, n_ok = [], [0]
+
+    def chk(name, ist, soll):
+        if ist == soll:
+            n_ok[0] += 1
+        else:
+            fehler.append("%s: ist %r, soll %r" % (name, ist, soll))
+
+    def pos(art, bez, menge=1.0, einh="Stück", fach=None, lager="Rollwagen 1", eans=("4001234567890",)):
+        return {"art": art, "bez": bez, "menge": menge, "einh": einh, "lagerorte": [lager],
+                "ean": eans[0] if eans else "", "eans": list(eans), "ep": 6.0, "gp": 6.0 * menge,
+                "fach": fach, "gewicht": None}
+    # --- Mengenlogik (Explizit-Marker-Regel) ---
+    chk("Fach-Artikel: Packung -> GESAMTMENGE",
+        pack_anzeige(pos("X", "Brennpaste 2 Packungen", 3, "Packung", fach=2)), ("Brennpaste GESAMTMENGE", "6 Stück", True))
+    chk("Ohne Marker unveraendert",
+        pack_anzeige(pos("X", "Brennpaste 2 Packungen", 3, "Packung")), ("Brennpaste 2 Packungen", "3 Packung", True))
+    chk("Fach-Artikel, Zahl passt nicht: Text bleibt",
+        pack_anzeige(pos("X", "Brennpaste 6 Packungen", 3, fach=2)), ("Brennpaste 6 Packungen", "6 Stück", True))
+    chk("Einzelstueck nicht hervorgehoben", pack_anzeige(pos("X", "Brennpaste 1 Packung", 1, "Packung"))[2], False)
+    chk("Mengentext ganzzahlig", mengentext(2.0, "Stück"), "2 Stück")
+    chk("Mengentext Dezimal", mengentext(2.5, "kg"), "2,50 kg")
+    # --- Testrechnungen ---
+    namen = ["Max Muster", "Erika Beispiel", "Hans Probe", "Sabine Mustermann-Schmidt", "Karl-Heinz Test"]
+
+    def rech(rnr, p, i):
+        return {"datei": "%s.pdf" % rnr, "rnr": str(rnr), "kdnr": "1", "email": "", "datum": "17.12.2026",
+                "positionen": p, "total": 10.0, "summe": 10.0, "name": namen[i % len(namen)],
+                "strasse": "Musterstr.", "hausnr": "1", "plz": "86150",
+                "adresse_zeilen": ["X", "Musterstr. 1", "86150 Augsburg"], "sendungsgewicht": 0.6,
+                "zeilen_ok": True, "summe_ok": True, "total_lesbar": True, "vollstaendig_ok": True,
+                "unvollstaendig": False, "land": "DE"}
+    rs = [rech(1719000 + i, [pos("BP-TILL-2", "Brennpaste 2 Stück")], i) for i in range(155)]
+    rs += [rech(1719300 + i, [pos("GT-1037", "Gasdruckregler", lager="Regal 5")], i) for i in range(3)]
+    rs += [rech(1719400, [pos("ABC-1", "Einzelartikel", 2.0, lager="Regal 7")], 0)]
+    rs += [rech(1719500 + i, [pos("SET-1", "Set", lager="Regal 9", eans=("4001234567890", "4001234567891"))], i)
+           for i in range(4)]                                   # Mehr-EAN-Artikel: nie Sammelgruppe
+    gr = finde_sammelgruppen(rs)
+    chk("Sammelgruppen", [(g["art"], len(g["rnr"])) for g in gr], [("BP-TILL-2", 155), ("GT-1037", 3)])
+    chk("Sammelgruppe Menge je Bestellung", gr[0]["menge_je_text"], "1 Stück")
+    tmp = tempfile.mkdtemp(prefix="packliste_selftest_")
+    try:
+        pdf = os.path.join(tmp, "test.pdf")
+        baue_pdf(rs, pdf, gr)
+        with pdfplumber.open(pdf) as p:
+            seiten = [pg.extract_text() or "" for pg in p.pages]
+        sam = [t for t in seiten if "Sammeldruck SAM-" in t]
+        chk("Pickliste erzeugt", len(seiten) >= 2, True)
+        s1 = next((t for t in seiten if "Sammeldruck SAM-1 " in t), "")
+        chk("155er-Gruppe auf EINER Seite", sum("Sammeldruck SAM-1 " in t for t in seiten), 1)
+        chk("155er-Gruppe mit Kommissionierliste auf derselben Seite", "Kommissionierliste" in s1, True)
+        chk("Sammeldruck: drei Spaltenpaare",
+            "Rechnung Empfänger Rechnung Empfänger Rechnung Empfänger" in s1, True)
+        chk("Sammeldruck: alle 155 Rechnungen gelistet", all(str(1719000 + i) in s1 for i in range(155)), True)
+        chk("Sammeldruck: keine PLZ-Spalte", any("PLZ" in t or "86150" in t for t in sam), False)
+        chk("Sammeldruck: zeilenweise links->rechts", "1719000 Max Muster 1719001 Erika Beispiel 1719002 Hans Probe" in s1, True)
+        chk("Mehr-EAN-Artikel als Einzelbestellung gedruckt", any("Rechnung Nr. 1719500" in t for t in seiten), True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if fehler:
+        print("SELBSTTEST FEHLGESCHLAGEN (%d von %d):" % (len(fehler), n_ok[0] + len(fehler)))
+        for f_ in fehler:
+            print("  -", f_)
+        return False
+    print("Selbsttest OK (%d Pruefungen)" % n_ok[0])
+    return True
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        sys.exit(0 if selftest() else 1)
     sys.exit(main(sys.argv[1:]))

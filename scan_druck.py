@@ -51,7 +51,11 @@ try:
 except Exception:
     _HAS_REPORTLAB = False
 # ============================ KONFIGURATION ============================
-VERSION = "2026-12-23b"          # im Fenstertitel sichtbar -> Deployment pruefbar
+VERSION = "2026-12-28a"          # im Fenstertitel sichtbar -> Deployment pruefbar
+# 2026-12-28a: Label OHNE RECHNUNGSNUMMER kenntlich (real 28.12.: haendisch im DHL-Portal erstelltes Label mit
+#   Sendungsreferenz "101,9" stand als offene "101" im Cockpit, Scan unmoeglich - zu kurz). Eine erkannte Nummer mit
+#   weniger als MIN_STELLEN Ziffern ist nie scanbar -> gelb "OHNE RECHNUNGSNR. - <Empfaenger> - von Hand drucken
+#   (<Datei>, Seite n)" in der Versender-Liste, im Live-Spiegel info "OHNE RECHNUNGSNR.". Danach die PDF ins Archiv.
 # 2026-12-23b: Nachlauf-Sperre gegen die Rueckfrage "erneut drucken?" - wer bei einer Mehrfach-Scan-Bestellung
 #   einfach weiterscannt, bis das Label kommt, scannte nach dem Druck noch 1-3x zu viel und bekam jedes Mal die
 #   Rueckfrage. Jetzt: Scan derselben Rechnung innerhalb NACHLAUF_SEK nach dem Druck (oder nach dem letzten
@@ -1745,6 +1749,17 @@ def lade_logo(pfad, zielhoehe):
         return img
     except Exception:
         return None
+def ist_ohne_rnr(nr):
+    """True, wenn die aus dem Label gelesene 'Rechnungsnummer' nie scanbar ist (weniger als MIN_STELLEN
+    Ziffern) - typisch ein haendisch im Versandportal erstelltes Label mit anderer/keiner Referenz."""
+    return len(re.sub(r"\D", "", str(nr or ""))) < MIN_STELLEN
+def zeile_ohne_rnr(emp, treffer):
+    """Listentext fuer ein Label ohne Rechnungsnummer (Empfaenger + Datei/Seite zum Drucken von Hand)."""
+    wo = ""
+    if treffer:
+        pfad, seite = treffer[0][0], treffer[0][1]
+        wo = f"  ({os.path.basename(pfad)}, Seite {seite + 1})"
+    return f"OHNE RECHNUNGSNR. - {emp or 'Empfaenger unbekannt'} - von Hand drucken{wo}"
 def offene_auftraege(z):
     """{versender: [(nr, empfaenger), ...]} fuer alle noch nicht gedruckten."""
     offen = defaultdict(list)
@@ -3022,10 +3037,16 @@ def starte_cockpit():
             w["liste"].configure(state="normal")
             w["liste"].delete("1.0", "end")
             w["liste"].tag_configure("ohne", foreground=ROT)
+            w["liste"].tag_configure("ohne_rnr", foreground=WARN_GELB)
             for nr in ohne_v:
                 w["liste"].insert("end", f"{nr}  OHNE LABEL - Portal pruefen\n", "ohne")
             if eintraege:
                 for nr, emp in eintraege:
+                    if ist_ohne_rnr(nr):        # 2026-12-28a: nie scanbar -> klar benennen statt "101"
+                        with z.lock:
+                            tr = list(z.index.get(nr, []))
+                        w["liste"].insert("end", zeile_ohne_rnr(emp, tr) + "\n", "ohne_rnr")
+                        continue
                     p = fortschritt.get(nr)
                     if nr in ean_offen:
                         ist, soll = ean_offen[nr]
@@ -3090,7 +3111,9 @@ def starte_cockpit():
                 off = offen_pv.get(v, 0) + len(ohne.get(v, []))
                 eintr = [{"nr": nr, "info": "OHNE LABEL"} for nr in ohne.get(v, [])[:LIVE_MAX_LISTE]]
                 for nr, emp in offen.get(v, [])[:LIVE_MAX_LISTE]:
-                    if nr in ean_offen:
+                    if ist_ohne_rnr(nr):
+                        info = "OHNE RECHNUNGSNR."
+                    elif nr in ean_offen:
                         info = f"EAN {ean_offen[nr][0]}/{ean_offen[nr][1]}"
                     elif fortschritt.get(nr):
                         info = f"{fortschritt[nr]}/{soll_scans(nr)} gescannt"
@@ -3279,6 +3302,11 @@ def selftest():
         zn.nachlauf_ts["4000"] = time.monotonic() - (NACHLAUF_SEK + 1)
         st, msg, _ = verarbeite_scan(zn, "4000", tmp, frage)
         chk("Nachlauf: nach Pause wieder Rueckfrage", (st, gefragt), ("abbruch", ["4001", "4000"]))
+        # --- Label ohne Rechnungsnummer (2026-12-28a) ---
+        chk("Ohne Rnr: 101", ist_ohne_rnr("101"), True)
+        chk("Ohne Rnr: echte Rnr", ist_ohne_rnr("1722835"), False)
+        chk("Ohne Rnr: Zeile", zeile_ohne_rnr("Max Muster", [(os.path.join(tmp, "L.pdf"), 0, "DHL")]),
+            "OHNE RECHNUNGSNR. - Max Muster - von Hand drucken  (L.pdf, Seite 1)")
         chk("Rnr-Kurzliste", _rnr_kurz([str(i) for i in range(10)], 3), "0, 1, 2 +7 weitere")
         # --- Kleinigkeiten ---
         j = datetime(2026, 12, 14, 13, 0, 0)

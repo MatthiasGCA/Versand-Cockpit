@@ -70,7 +70,11 @@ from reportlab.graphics.shapes import Drawing
 # KONFIGURATION
 # ----------------------------------------------------------------------------
 
-VERSION = "2026-12-23a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+VERSION = "2026-12-29a"          # Versionsschema: JJJJ-MM-TT + Kleinbuchstabe je
+# 2026-12-29a: Duplex-Druck (Test, Matthias 29.12.): PICKLISTE_DUPLEX bzw. baue_pdf(..., duplex=True) fuegt
+#   Leerseiten ein, damit jede MEHRSEITIGE Lagerort-Liste auf einem eigenen Blatt beginnt und endet (3 Seiten
+#   -> 2 Blaetter, Rueckseite des 2. Blatts leer). Eine EINSEITIGE Liste teilt sich das Blatt mit der naechsten
+#   einseitigen Liste (Vorder-/Rueckseite). Inhalt und Seiten selbst unveraendert; Standard aus (Simplex wie bisher).
 # 2026-12-23a: Eingebauter Selbsttest "py packliste.py selftest" (Projektpruefung 23.12.): Mengenlogik (Fach-Artikel,
 #   Packung, GESAMTMENGE), Sammelgruppen-Bildung und eine echte Test-Pickliste im Temp-Ordner (Sammeldruck ohne PLZ,
 #   drei Spaltenpaare, 155er-Gruppe passt mit Kommissionierliste auf eine Seite). Keine Funktionsaenderung.
@@ -894,6 +898,25 @@ def auftrag_kategorie(r):
         if k in kats:
             return k
     return "Allgemein"
+
+
+# Duplex (2026-12-29a): True = Leerseiten fuer beidseitigen Druck einfuegen (siehe duplex_plan()). Im Carrier-
+# Dashboard per Konfiguration "pickliste_duplex": true - der Drucker muss dann selbst beidseitig drucken.
+PICKLISTE_DUPLEX = False
+
+
+def duplex_plan(seiten_je_liste):
+    """Leerseiten-Plan fuer Duplex: Liste [(leer_davor, leer_danach), ...] je Lagerort-Liste.
+    Mehrseitige Listen beginnen immer auf einer Vorderseite und belegen ganze Blaetter
+    (ungerade -> Leerseite danach); einseitige Listen duerfen auf die naechste freie Seite,
+    also auch auf die Rueckseite der vorigen einseitigen Liste."""
+    plan, pos = [], 0                       # pos = Seiten bisher (gerade -> naechste ist Vorderseite)
+    for n in seiten_je_liste:
+        davor = n >= 2 and pos % 2 == 1
+        danach = n >= 2 and n % 2 == 1
+        pos += int(davor) + n + int(danach)
+        plan.append((davor, danach))
+    return plan
 
 
 SAMMEL_SPALTEN = 3    # Spaltenpaare (Rechnung | Empfaenger) im Sammeldruck-Block der Pickliste (2026-12-17b)
@@ -1845,7 +1868,7 @@ def _dpd_logo(breite):
         return None
 
 
-def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
+def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None, duplex=None):
     """carrier_je_rnr (optional): {Rechnungsnummer: Carrier-Name} aus
     carrier_regeln.bewerte_rechnung() (carrier_dashboard.py) - packliste.py
     bleibt bewusst frei von carrier_regeln-Importen (siehe Modulkopf), daher
@@ -1856,6 +1879,8 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     (frueherer Abholtermin als DHL, 2026-10-01 auf Wunsch von Matthias) und
     tragen im Rahmen eine kleine "DPD"-Notiz, siehe ist_dpd()/einzel_block()."""
     carrier_je_rnr = carrier_je_rnr or {}
+    if duplex is None:                   # duplex: True/False, None = PICKLISTE_DUPLEX (2026-12-29a)
+        duplex = PICKLISTE_DUPLEX
 
     def ist_dpd(r):
         return carrier_je_rnr.get(r["rnr"]) == "DPD"
@@ -2169,13 +2194,6 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
                  "Sonntag")[erstellt.weekday()]
     fusstext = f"Erstellt am {wochentag}, {erstellt:%d.%m.%Y} um {erstellt:%H:%M} Uhr"
 
-    def add_story(story, pad_even=False):
-        reader = _story_to_reader(story, fusstext)
-        for p in reader.pages:
-            writer.add_page(p)
-        if pad_even and len(reader.pages) % 2 == 1:
-            writer.add_blank_page(width=float(A4[0]), height=float(A4[1]))
-
     # ---- Bestellungen den Lagerorten zuordnen --------------------------------
     # Jede Bestellung kommt KOMPLETT unter genau EINEN Lagerort (Haupt-Lagerort
     # = hoechste Prioritaet ueber ihre Positionen, siehe auftrag_kategorie()).
@@ -2228,25 +2246,28 @@ def baue_pdf(rechnungen, pdf_pfad, gruppen, carrier_je_rnr=None):
     # ---- Pro Lagerort: Kommissionierliste + DIREKT die Packuebersicht --------
     # Jeder Lagerort beginnt auf einem NEUEN Blatt (eigene Handout-Liste je
     # Packplatz). Nur Lagerorte mit Inhalt erscheinen.
-    story = []
-    erste = True
+    # Jeder Lagerort wird einzeln gerendert (gleiches Ergebnis wie eine Story mit PageBreak, aber die
+    # Seitenzahl je Liste ist bekannt -> Leerseiten fuer Duplex, 2026-12-29a).
+    listen = []
     for kat in kategorien:
         artikel = kat_artikel[kat]
         einzel_k = einzel_nach_kat[kat]
         gruppen_k = gruppen_nach_kat[kat]
         if not artikel and not einzel_k and not gruppen_k:
             continue
-        if not erste:
-            story.append(PageBreak())
-        erste = False
-        anz_best = len(einzel_k) + sum(len(gr) for _g, gr in gruppen_k)
         titel = "Kommissionierliste" if kombiniert else f"Kommissionierliste &ndash; {kat}"
-        story += liste_story(artikel, titel)
-        story += packuebersicht_flowables(einzel_k, gruppen_k)
-
-    if not story:
-        story = [Paragraph("Keine auswertbaren Positionen.", st_titel)]
-    add_story(story, pad_even=False)
+        listen.append(_story_to_reader(liste_story(artikel, titel)
+                                       + packuebersicht_flowables(einzel_k, gruppen_k), fusstext))
+    if not listen:
+        listen = [_story_to_reader([Paragraph("Keine auswertbaren Positionen.", st_titel)], fusstext)]
+    plan = duplex_plan([len(rd.pages) for rd in listen]) if duplex else [(False, False)] * len(listen)
+    for rd, (davor, danach) in zip(listen, plan):
+        if davor:
+            writer.add_blank_page(width=float(A4[0]), height=float(A4[1]))
+        for p in rd.pages:
+            writer.add_page(p)
+        if danach:
+            writer.add_blank_page(width=float(A4[0]), height=float(A4[1]))
 
     try:
         with open(pdf_pfad, "wb") as f:
@@ -2793,8 +2814,27 @@ def selftest():
         chk("Sammeldruck: keine PLZ-Spalte", any("PLZ" in t or "86150" in t for t in sam), False)
         chk("Sammeldruck: zeilenweise links->rechts", "1719000 Max Muster 1719001 Erika Beispiel 1719002 Hans Probe" in s1, True)
         chk("Mehr-EAN-Artikel als Einzelbestellung gedruckt", any("Rechnung Nr. 1719500" in t for t in seiten), True)
+        # Duplex-PDF: gleiche Seiten + Leerseiten nach duplex_plan(), mehrseitige Listen beginnen vorn
+        starts = [i for i, t in enumerate(seiten) if "Kommissionierliste" in t] + [len(seiten)]
+        laengen = [b_ - a_ for a_, b_ in zip(starts, starts[1:])]
+        pdf2 = os.path.join(tmp, "test_duplex.pdf")
+        baue_pdf(rs, pdf2, gr, duplex=True)
+        with pdfplumber.open(pdf2) as p:
+            seiten2 = [pg.extract_text() or "" for pg in p.pages]
+        plan = duplex_plan(laengen)
+        chk("Duplex-PDF Seitenzahl", len(seiten2), len(seiten) + sum(int(a_) + int(b_) for a_, b_ in plan))
+        chk("Duplex-PDF Inhalt unveraendert", [t for t in seiten2 if t.strip()], seiten)
+        st2 = [i for i, t in enumerate(seiten2) if "Kommissionierliste" in t]
+        chk("Duplex: mehrseitige Listen beginnen auf Vorderseite",
+            all(i % 2 == 0 for i, n in zip(st2, laengen) if n >= 2), True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # --- Duplex-Plan (2026-12-29a) ---
+    chk("Duplex: 3 Seiten -> Leerseite danach", duplex_plan([3]), [(False, True)])
+    chk("Duplex: 1+1 teilen ein Blatt", duplex_plan([1, 1]), [(False, False), (False, False)])
+    chk("Duplex: 1 vor 3 -> Leerseite davor", duplex_plan([1, 3, 1]), [(False, False), (True, True), (False, False)])
+    chk("Duplex: 2+2 ohne Leerseite", duplex_plan([2, 2]), [(False, False), (False, False)])
+    chk("Duplex: 1+1+2", duplex_plan([1, 1, 2]), [(False, False), (False, False), (False, False)])
     if fehler:
         print("SELBSTTEST FEHLGESCHLAGEN (%d von %d):" % (len(fehler), n_ok[0] + len(fehler)))
         for f_ in fehler:

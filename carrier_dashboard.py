@@ -99,7 +99,10 @@ from tkinter import messagebox, simpledialog, ttk
 
 import carrier_regeln as regeln
 
-VERSION = "2026-12-04b"
+VERSION = "2026-12-29a"
+# 2026-12-29a: Konfiguration "pickliste_duplex": true -> Pickliste mit Leerseiten fuer beidseitigen Druck
+#   (packliste.baue_pdf(duplex=...), siehe packliste.duplex_plan()). Standard aus. Der Drucker muss dafuer in
+#   seinen Windows-Druckeinstellungen auf beidseitig (lange Kante) stehen.
 # 2026-12-04b: Umsatz-Ueberwachung (umsatz_ueberwachung.py): Kopfzeile meldet in Orange, wenn ein Artikel aus
 #   umsatz_ueberwachung.txt (Netzordner Paketscheine) in den letzten 7 Tagen >= 20 % weniger Umsatz hatte als in den
 #   7 Tagen davor (Matthias: Konkurrent auf Amazon-Angebot, Einbruch lange unbemerkt). Pruefung beim Start und alle
@@ -369,6 +372,8 @@ PICKLISTE_DRUCKEN = False
 # Hintergrund: der "print"-Befehl des Acrobat Reader nimmt oft den ZULETZT BENUTZTEN statt den
 # Standarddrucker; "printto" mit Druckername ist eindeutig.
 PICKLISTE_DRUCKER = ""
+# Pickliste fuer beidseitigen Druck aufbereiten (Leerseiten, 2026-12-29a) - Konfiguration "pickliste_duplex".
+PICKLISTE_DUPLEX = False
 # Automatisches Aufraeumen alter Archive/Logs (aufraeumen.py), hoechstens einmal je 20 Stunden,
 # im Hintergrund beim Start. Standard aus (Laptop-Test) - Faktura-PC: "aufraeumen": true.
 # "aufraeumen_tage" ueberschreibt Aufbewahrungsfristen, z.B. {"rechnungs_archiv": 60}.
@@ -395,7 +400,7 @@ def _lade_config(pfad=None):
     Rueckgabe: Liste der ueberschriebenen Schluessel."""
     global POOL_ORDNER, AUSGABE_ORDNER, ARCHIV_ORDNER, CARRIER_EXPORT_ORDNER
     global WC_SYNC_ORDNER, BRUECKEN_ZIEL, CONFIG_FEHLER, PICKLISTE_OEFFNEN, PICKLISTE_DRUCKEN
-    global PICKLISTE_DRUCKER, AUFRAEUMEN, AUFRAEUMEN_TAGE
+    global PICKLISTE_DRUCKER, AUFRAEUMEN, AUFRAEUMEN_TAGE, PICKLISTE_DUPLEX
     import json
     pfad = pfad or CONFIG_PFAD
     if not os.path.exists(pfad):
@@ -421,7 +426,8 @@ def _lade_config(pfad=None):
             globals()[name] = wert.strip()
             gesetzt.append(schluessel)
     for schluessel, name in (("pickliste_oeffnen", "PICKLISTE_OEFFNEN"),
-                             ("pickliste_drucken", "PICKLISTE_DRUCKEN")):
+                             ("pickliste_drucken", "PICKLISTE_DRUCKEN"),
+                             ("pickliste_duplex", "PICKLISTE_DUPLEX")):
         if isinstance(cfg.get(schluessel), bool):
             globals()[name] = cfg[schluessel]
             gesetzt.append(schluessel)
@@ -813,7 +819,7 @@ def exportiere_alles(rechnungen, ergebnisse, ausgabe_pfad, archiv_ordner, carrie
     # Abholtermin als DHL, Matthias 2026-10-01) - carrier_je_rnr geht NUR in
     # baue_pdf() ein, packliste.py bleibt sonst frei von carrier_regeln-Bezug.
     carrier_je_rnr = {b["rnr"]: b["carrier"] for b in ergebnisse if b.get("rnr")}
-    packliste.baue_pdf(rechnungen, ausgabe_pfad, gruppen, carrier_je_rnr)
+    packliste.baue_pdf(rechnungen, ausgabe_pfad, gruppen, carrier_je_rnr, duplex=PICKLISTE_DUPLEX)
 
     packliste.schreibe_csv(rechnungen, os.path.join(out_dir, "post_zuordnung.csv"))
     packliste.schreibe_sammel_csv(gruppen_fuer_csv, sammel_pfad)
